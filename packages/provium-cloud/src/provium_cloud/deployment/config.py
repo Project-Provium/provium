@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import Iterable, Mapping
-from typing import Annotated, Literal
+from typing import Annotated, Literal, Self
 
 from pydantic import (
     BaseModel,
@@ -12,6 +12,7 @@ from pydantic import (
     ConfigDict,
     Field,
     JsonValue,
+    model_validator,
 )
 
 Text = Annotated[str, Field(strict=True, min_length=1, pattern=r"^\S+$")]
@@ -55,6 +56,13 @@ class JobSettings(_Configuration):
     timeout: Timeout | None = None
 
 
+class LocalJobSettings(_Configuration):
+    timeout: Timeout | None = None
+
+
+type ResolvedJobSettings = JobSettings | LocalJobSettings
+
+
 class SchedulingRule(SchedulingOptions):
     match: Annotated[
         str,
@@ -66,12 +74,27 @@ class CloudDeployment(_Configuration):
     """Scheduling configuration supplied directly, without registration."""
 
     kind: Literal["CloudDeployment"] = "CloudDeployment"
-    provider: Literal["aws"]
-    region: Text
+    provider: Literal["aws", "local"]
+    region: Text | None = None
     artifacts: BackendConfiguration
     state: BackendConfiguration
     defaults: SchedulingOptions = Field(default_factory=SchedulingOptions)
     routes: list[SchedulingRule] = Field(default_factory=list[SchedulingRule])
+
+    @model_validator(mode="after")
+    def validate_provider_settings(self) -> Self:
+        if (self.provider == "aws") != (self.region is not None):
+            raise ValueError(
+                "region is required for AWS and must be omitted for local execution"
+            )
+        if self.provider == "local" and any(
+            settings.job_queue or settings.job_definition
+            for settings in (self.defaults, *self.routes)
+        ):
+            raise ValueError(
+                "Batch queue and job definition settings require provider aws"
+            )
+        return self
 
     def resolve(
         self,
@@ -80,7 +103,7 @@ class CloudDeployment(_Configuration):
         node: str | None = None,
         tags: Iterable[str] = (),
         overrides: SchedulingOptions | Mapping[str, object] | None = None,
-    ) -> JobSettings:
+    ) -> ResolvedJobSettings:
         """Apply defaults, matching routes in order, then explicit overrides."""
         selectors = {f"procedures.{procedure}", *(f"tags.{tag}" for tag in tags)}
         if node is not None:
@@ -95,4 +118,6 @@ class CloudDeployment(_Configuration):
                     exclude_none=True
                 )
             )
+        if self.provider == "local":
+            return LocalJobSettings.model_validate(values)
         return JobSettings.model_validate(values)

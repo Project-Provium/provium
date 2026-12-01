@@ -7,7 +7,7 @@ import provium_pipeline
 from provium_pipeline.models import Node, PipelineConfiguration
 from pydantic import BaseModel, ConfigDict, Field
 
-from provium_cloud.deployment import JobSettings
+from provium_cloud.deployment.config import ResolvedJobSettings
 
 
 class PipelineGraph(BaseModel):
@@ -43,7 +43,7 @@ class TaskPlan(BaseModel):
     setup_inputs: dict[str, str | None]
     value_types: dict[str, str] = Field(default_factory=dict)
     output_types: dict[str, str]
-    settings: JobSettings
+    settings: ResolvedJobSettings
     force: bool = False
 
 

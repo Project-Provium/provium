@@ -81,7 +81,7 @@ def test_validation_errors_are_reported_without_tracebacks(tmp_path, capsys, con
     )
     output = capsys.readouterr()
     assert not output.out
-    assert "validating cloud AWS deployment failed" in output.err
+    assert "validating cloud deployment failed" in output.err
     assert "Traceback" not in output.err
 
 

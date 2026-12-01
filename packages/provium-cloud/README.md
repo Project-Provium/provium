@@ -1,6 +1,6 @@
 # Provium Cloud
 
-`provium-cloud` schedules procedure and unnamed pipeline invocations on AWS Batch.
+`provium-cloud` schedules procedure and unnamed pipeline invocations on AWS Batch or in local worker processes.
 It provides a persistent REST controller, Python client, and native `provium cloud` commands, durable run
 history and progress, per-run artifact bindings, shared computation deduplication,
 forced execution, and
@@ -14,7 +14,8 @@ it down.
 
 ## Install and use
 
-Python 3.12+ is required. Install from PyPI with the AWS and PostgreSQL backends:
+Python 3.12+ is required. Install `provium-cloud` for local execution on Linux or
+macOS, or install the AWS and PostgreSQL extras for a distributed deployment:
 
 ```bash
 python -m pip install 'provium-cloud[aws,postgres]'
@@ -28,7 +29,7 @@ python -m pip install -e ./packages/provium \
   -e './packages/provium-cloud[aws,postgres]'
 ```
 
-Install your procedure packages on the controller and worker image. Start the
+Install your procedure packages in the controller environment and any Batch worker image. Start the
 controller for your deployment:
 
 ```bash

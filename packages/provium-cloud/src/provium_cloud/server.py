@@ -24,7 +24,6 @@ from starlette.middleware.base import RequestResponseEndpoint
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from provium_cloud.deployment import CloudDeployment
-from provium_cloud.execution.aws.batch import BatchExecutor
 from provium_cloud.execution.controller import Controller
 from provium_cloud.invocations.models import InvocationPlan, PinnedArtifact
 from provium_cloud.invocations.request import Invocation
@@ -88,9 +87,13 @@ def create_app(
     async def lifespan(app: FastAPI) -> AsyncGenerator[None]:
         with CloudRuntime(deployment) as runtime:
             app.state.runtime = runtime
+            controller = Controller(runtime)
+            if deployment.provider == "local":
+                controller.provider(deployment)
+            app.state.controller = controller
             stop = Event()
             thread = Thread(
-                target=Controller(runtime).serve,
+                target=controller.serve,
                 kwargs={"interval": interval, "stop": stop},
             )
             thread.start()
@@ -249,8 +252,9 @@ def create_app(
 
     @app.get("/v1/jobs/{job_id}/logs")
     def logs(
-        job_id: str, cursor: str | None = None, limit: int = 100
+        request: Request, job_id: str, cursor: str | None = None, limit: int = 100
     ) -> dict[str, Any]:
-        return BatchExecutor(deployment.region).logs(job_id, cursor=cursor, limit=limit)
+        controller: Controller = request.app.state.controller
+        return controller.provider(deployment).logs(job_id, cursor=cursor, limit=limit)
 
     return app

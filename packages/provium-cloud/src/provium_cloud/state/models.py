@@ -5,7 +5,8 @@ from typing import Any, Literal
 from pydantic import BaseModel, ConfigDict, Field
 
 from provium_cloud.artifacts import ArtifactReference
-from provium_cloud.deployment import CloudDeployment, JobSettings
+from provium_cloud.deployment import CloudDeployment
+from provium_cloud.deployment.config import ResolvedJobSettings
 from provium_cloud.invocations.models import TaskPlan
 
 RunStatus = Literal["queued", "running", "succeeded", "failed", "canceled"]
@@ -92,7 +93,7 @@ class Generation(BaseModel):
     number: int
     attempt: str
     payload: dict[str, Any]
-    settings: JobSettings
+    settings: ResolvedJobSettings
     forced: bool = False
     status: GenerationStatus = "queued"
     job_ids: list[str] = Field(default_factory=list[str])

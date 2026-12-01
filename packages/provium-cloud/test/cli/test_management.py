@@ -237,7 +237,7 @@ def test_cli_execution_artifact_and_wait_actions(
         def logs(self, *args, **kwargs):
             return {"events": [], "next_cursor": None}
 
-    monkeypatch.setattr("provium_cloud.server.BatchExecutor", Logs)
+    monkeypatch.setattr("provium_cloud.execution.providers.BatchExecutor", Logs)
     assert run([*prefix, "logs", "job"]) == 0
     assert json.loads(capsys.readouterr().out)["events"] == []
 

@@ -48,6 +48,18 @@ class JobStore:
             tx.save_computation(computation)
             return generation.submit_owner
 
+    def defer(self, key: str, number: int, owner: str) -> None:
+        with self.backend.transaction() as tx:
+            computation = require_computation(tx, key)
+            generation = require_generation(computation, number)
+            if generation.submit_owner != owner:
+                return
+            if generation.status == "submitting":
+                generation.status = "queued"
+            generation.submit_owner, generation.submit_until = None, 0
+            generation.updated_at = tx.now
+            tx.save_computation(computation)
+
     def submitted(self, key: str, number: int, owner: str, jobs: list[str]) -> None:
         with self.backend.transaction() as tx:
             computation = require_computation(tx, key)

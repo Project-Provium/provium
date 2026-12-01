@@ -1,6 +1,6 @@
 # Cloud execution
 
-`provium-cloud` submits procedure and pipeline invocations to AWS Batch. It uses
+`provium-cloud` runs procedures and pipelines in local processes or AWS Batch jobs. It uses
 `provium-pipeline` to plan dependencies, a state backend to coordinate work, and an
 artifact backend to store verified inputs and outputs. It has no dependency on
 `provium-dispatch`.
@@ -37,8 +37,8 @@ flowchart LR
     client["CLI / Python client"] -->|HTTP| controller["Persistent controller"]
     controller <--> state["State backend"]
     controller <--> artifacts["Artifact backend"]
-    controller --> batch["AWS Batch"]
-    batch --> worker["Worker process"]
+    controller --> executor["Local process or AWS Batch executor"]
+    executor --> worker["Worker process"]
     worker <--> state
     worker <--> artifacts
 ```
@@ -49,11 +49,52 @@ advance downstream work. Each worker claims a computation, renews its lease,
 executes the procedure, stages outputs, and commits their references while it
 still owns the lease.
 
-The state backend is the authority for accepted results and run history. Batch
-job metadata helps reconcile submissions; it does not replace durable state.
+The state backend records accepted results and run history. The executor reports
+job status so the controller can reconcile submissions after a restart.
 Artifact bytes and execution state are separate backend concerns.
 
-## Configure an existing deployment
+## Run locally
+
+For debugging and tests on a single Linux or macOS host, install `provium-cloud`
+and your procedure packages in the controller’s Python environment. Save this
+as `local.yaml`:
+
+```yaml
+provider: local
+state:
+  backend: sqlite
+  options: {path: .provium/state.sqlite}
+artifacts:
+  backend: file
+  options: {location: .provium/artifacts}
+```
+
+Start the controller, then use the standard CLI or Python client from a second
+terminal. The example paths are relative to the controller’s working directory.
+
+```bash
+provium cloud controller -d local.yaml
+```
+
+```bash
+provium cloud enqueue -f pipeline.yaml --input document=document.pa
+provium cloud inspect RUN_ID --node NODE
+provium cloud logs JOB_ID
+```
+
+Each job runs in a separate process using the controller’s Python interpreter.
+This configuration works offline. One job runs at a time by default. Set
+`PROVIUM_CLOUD_LOCAL_WORKERS` to a positive integer to run independent jobs
+concurrently. The worker inherits the controller’s environment and working directory.
+
+The controller stores job logs and bookkeeping under
+`~/.local/state/provium-cloud/jobs`, grouped by artifact namespace. Use
+`PROVIUM_CLOUD_LOCAL_DIR` to choose another directory on a local filesystem.
+Keep the same directory and stores when restarting. Running jobs retain their
+slots, queued jobs resume, and `cloud logs` can still read stdout and stderr by
+job ID. The controller retains these files for debugging.
+
+## Configure an AWS deployment
 
 Save this as `deployment.yaml`, replacing the bucket, queue, and job definition:
 
@@ -95,7 +136,7 @@ for the distributed setup described here.
 Scheduling starts with `defaults`, applies matching `routes` in file order, and
 then applies invocation overrides. Supported exact selectors are `nodes.NAME`,
 `procedures.ID`, and `tags.TAG`; these are not glob patterns. Later matching rules
-win. Every selected task needs a resolved `job_queue` and `job_definition`.
+win. Every selected AWS task needs a resolved `job_queue` and `job_definition`.
 Timeouts are integer seconds of at least 60, or durations such as `5m` and `1h`.
 
 Queues select the AWS compute environments; the deployment does not create or
@@ -288,9 +329,8 @@ same state backend and artifact namespace.
 
 A newer forced admission can replace queued settings and supersede submitted work
 that has not claimed execution. Running ordinary work is allowed to finish before
-its forced successor starts. Cancellation and supersession are reconciled with
-Batch by the controller; they are not synchronous promises to stop a container
-immediately. Completed forced work can be forced again by a later invocation.
+its forced successor starts. The controller reconciles cancellation and supersession with the executor on
+its next scheduling cycle. Completed forced work can be forced again by a later invocation.
 
 Committed output references are accepted only from the current lease owner.
 Missing or invalid cached bytes cause recomputation when detected during admission.
@@ -318,7 +358,7 @@ provium cloud lookup COMPUTATION_KEY
 provium cloud logs JOB_ID --limit 100
 ```
 
-`inspect --node` returns shared computation generations, including Batch job IDs,
+`inspect --node` returns shared computation generations, including provider job IDs,
 or `null` if the task has not been admitted. `lookup` verifies and returns the
 latest successful computation outputs under an `outputs` key, whose value is `null`
 if none exist. `fetch` refuses to
@@ -367,7 +407,7 @@ endpoints and wire format, see the [API reference](../reference/provium-cloud.md
 
 ## Current boundaries
 
-AWS Batch is the supplied execution adapter. State backends are PostgreSQL and
+The built-in executors support AWS Batch and single-host POSIX processes. State backends are PostgreSQL and
 SQLite; artifact backends are S3 and local files. PostgreSQL artifact-blob storage,
 infrastructure provisioning through the runtime CLI, pipeline registration, CSV
 batch submission, automatic artifact garbage collection, and a GUI are not supplied.

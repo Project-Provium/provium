@@ -3,7 +3,7 @@
 from importlib import import_module
 from typing import Any
 
-from provium_cloud.deployment import CloudDeployment
+from provium_cloud.deployment import CloudDeployment, JobSettings
 from provium_cloud.state.models import Generation
 
 
@@ -31,10 +31,11 @@ class BatchExecutor:
     def submit(
         self, key: str, generation: Generation, deployment: CloudDeployment
     ) -> str:
+        settings = JobSettings.model_validate(generation.settings)
         arguments: dict[str, Any] = {
             "jobName": f"provium-{generation.attempt}",
-            "jobQueue": generation.settings.job_queue,
-            "jobDefinition": generation.settings.job_definition,
+            "jobQueue": settings.job_queue,
+            "jobDefinition": settings.job_definition,
             "retryStrategy": {"attempts": 1},
             "tags": {"provium:computation": key, "provium:attempt": generation.attempt},
             "containerOverrides": {
@@ -64,8 +65,9 @@ class BatchExecutor:
         return str(self.client.submit_job(**arguments)["jobId"])
 
     def find(self, generation: Generation) -> list[str]:
+        settings = JobSettings.model_validate(generation.settings)
         pages = self.client.get_paginator("list_jobs").paginate(
-            jobQueue=generation.settings.job_queue,
+            jobQueue=settings.job_queue,
             filters=[{"name": "JOB_NAME", "values": [f"provium-{generation.attempt}"]}],
         )
         return [

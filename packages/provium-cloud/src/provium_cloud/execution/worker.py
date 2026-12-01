@@ -16,8 +16,18 @@ from provium_cloud.runtime import CloudRuntime
 from provium_cloud.state.models import Generation
 
 
+class WorkerStop(Event):
+    """Carry the reason for interrupting a procedure into durable run history."""
+
+    reason = "worker lost its execution lease"
+
+
 def _execute(
-    client: CloudRuntime, key: str, generation: Generation, lost: Event, interval: float
+    client: CloudRuntime,
+    key: str,
+    generation: Generation,
+    lost: WorkerStop,
+    interval: float,
 ) -> dict[str, ArtifactReference]:
     started = monotonic()
     payload = generation.payload
@@ -56,7 +66,7 @@ def _execute(
         finally:
             worker.close(terminate=True)
         if lost.is_set():
-            raise RuntimeError("worker lost its execution lease")
+            raise RuntimeError(lost.reason)
         return client.artifacts.stage(key, outputs, payload["expected"])
 
 
@@ -64,14 +74,14 @@ def _wait(
     worker: Worker,
     inputs: dict[str, Any],
     outputs: dict[str, str],
-    lost: Event,
+    lost: WorkerStop,
     interval: float,
     started: float,
     timeout: int | None,
 ) -> None:
     while True:
         if lost.is_set():
-            raise RuntimeError("worker lost its execution lease")
+            raise RuntimeError(lost.reason)
         if timeout is not None and monotonic() - started > timeout:
             raise TimeoutError("procedure exceeded its execution timeout")
         if worker.connection.poll(min(1, interval)):
@@ -96,6 +106,7 @@ def execute_job(
     *,
     job_id: str | None = None,
     lease_seconds: float = 60,
+    cancel: WorkerStop | None = None,
 ) -> bool:
     with CloudRuntime(deployment) as client:
         owner = client.coordinator.claim(
@@ -104,7 +115,7 @@ def execute_job(
         if owner is None:
             return False
         generation = client.coordinator.get(key).generations[number - 1]
-        stop, lost = Event(), Event()
+        stop, lost = Event(), cancel or WorkerStop()
 
         def heartbeat() -> None:
             while not stop.wait(lease_seconds / 3):
