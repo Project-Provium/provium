@@ -34,14 +34,14 @@ class Task(BaseModel):
     error: str | None = None
 
 
-class Run(BaseModel):
+class RunInfo(BaseModel):
     model_config = ConfigDict(extra="forbid")
     id: str
     input_set_id: str
+    artifact_bindings: dict[str, ArtifactReference] = Field(default_factory=dict)
     inputs: dict[str, Any]
     targets: dict[str, str]
     tasks: dict[str, Task]
-    deployment: CloudDeployment
     status: RunStatus = "queued"
     created_at: float
     updated_at: float
@@ -77,6 +77,15 @@ class Run(BaseModel):
     def raise_for_failure(self) -> None:
         if self.status != "succeeded":
             raise RuntimeError(self.error or f"run {self.id} is {self.status}")
+
+
+class Run(RunInfo):
+    deployment: CloudDeployment
+
+
+class RunHistory(BaseModel):
+    items: list[RunInfo]
+    next_cursor: str | None
 
 
 class Generation(BaseModel):

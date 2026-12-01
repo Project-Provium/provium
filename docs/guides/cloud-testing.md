@@ -224,7 +224,7 @@ layers; a bare key without `=` is ignored. `.env` and `.env.*` are Git-ignored e
 Both Make targets and direct harness commands locate the default files from the
 repository root. With Make, a relative `CLOUD_ENV` is also resolved from the root.
 With the direct Python command, a relative `--env-file` follows the current working
-directory. These dotenv rules do not apply to ordinary `provium cloud aws` commands.
+directory. These dotenv rules do not apply to ordinary `provium cloud` commands.
 
 ## Run locally
 

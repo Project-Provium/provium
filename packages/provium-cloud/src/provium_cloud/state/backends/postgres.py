@@ -8,7 +8,8 @@ from typing import Any
 
 from pydantic import BaseModel, ConfigDict
 
-from provium_cloud.state.backends.sql import INDEX, INPUT_INDEX, SCHEMA, SQLTransaction
+from provium_cloud.state.backends.migrations import migrate
+from provium_cloud.state.backends.sql import SQLTransaction
 from provium_cloud.state.interface import StateTransaction
 
 
@@ -27,9 +28,7 @@ class PostgresBackend:
         )
         with self.driver.connect(connection) as database:
             database.execute("SELECT pg_advisory_xact_lock(726819431)")
-            database.execute(SCHEMA)
-            database.execute(INDEX)
-            database.execute(INPUT_INDEX)
+            migrate(database, "postgres")
 
     @contextmanager
     def transaction(self) -> Generator[StateTransaction]:

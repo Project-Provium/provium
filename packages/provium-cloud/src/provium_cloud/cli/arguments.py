@@ -1,15 +1,19 @@
-"""Shared AWS deployment and invocation arguments."""
+"""Controller connection, deployment and invocation arguments."""
 
 import argparse
 import os
 from typing import Any
 
+from provium.cli.configuration import command_configuration
 from provium.configuration import parse_override
 from provium.procedure.config import compose_configuration
+from provium_pipeline.cli.arguments import assignments as artifact_assignments
+from provium_pipeline.cli.arguments import configure_overrides
 
+from provium_cloud.client import URL_ENV, CloudClient, controller_url
 from provium_cloud.deployment import CloudDeployment, load_deployment
-from provium_cloud.invocations.models import InvocationPlan
-from provium_cloud.invocations.planning import prepare_pipeline, prepare_procedure
+from provium_cloud.invocations.models import PipelineGraph
+from provium_cloud.invocations.request import Invocation
 
 
 def configure_deployment(
@@ -43,8 +47,20 @@ def deployment(arguments: argparse.Namespace) -> CloudDeployment:
     return CloudDeployment.model_validate(compose_configuration(layers))
 
 
+def configure_connection(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument("--controller-url", help="Controller HTTP endpoint")
+
+
+def connect(arguments: argparse.Namespace) -> CloudClient:
+    return CloudClient(
+        arguments.controller_url
+        or controller_url(command_configuration(arguments, environment_aliases=URL_ENV))
+    )
+
+
 def configure_invocation(parser: argparse.ArgumentParser) -> None:
-    configure_deployment(parser)
+    configure_connection(parser)
+    configure_overrides(parser)
     selector = parser.add_mutually_exclusive_group(required=True)
     selector.add_argument("--file", "-f", help="Unnamed pipeline graph YAML")
     selector.add_argument("--procedure", help="Procedure identifier")
@@ -86,44 +102,36 @@ def assignments(values: list[str]) -> dict[str, str]:
     return result
 
 
-def invocation(
-    arguments: argparse.Namespace, config: CloudDeployment
-) -> InvocationPlan:
+def invocation(arguments: argparse.Namespace) -> Invocation:
     overrides = {
         key: getattr(arguments, key)
         for key in ("job_queue", "job_definition", "timeout")
         if getattr(arguments, key) is not None
     }
-    if arguments.procedure:
-        if arguments.target or arguments.force_selector:
-            raise ValueError("targets and force selectors require a pipeline")
-        return prepare_procedure(
-            arguments.procedure,
-            config,
-            configuration=compose_configuration(
+    return Invocation.model_validate(
+        {
+            "procedure": arguments.procedure,
+            "graph": PipelineGraph.load(arguments.file) if arguments.file else None,
+            "overrides": overrides,
+            "configuration": compose_configuration(
                 [parse_override(value) for value in arguments.parameter]
             ),
-            tags=arguments.tag,
-            force=arguments.force,
-            overrides=overrides,
-        )
-    if arguments.parameter or arguments.tag:
-        raise ValueError("parameters and tags require a standalone procedure")
-    return prepare_pipeline(
-        arguments.file,
-        config,
-        targets=arguments.target,
-        force=arguments.force_selector or arguments.force,
-        overrides=overrides,
+            "tags": arguments.tag,
+            "targets": arguments.target,
+            "artifact_bindings": artifact_assignments(arguments.override),
+            "force": arguments.force_selector or arguments.force,
+            "inputs": assignments(arguments.input),
+            "request_id": getattr(arguments, "request_id", None),
+        }
     )
 
 
 def json_result(value: Any) -> Any:
-    from provium_cloud.state.models import Run, RunPage
+    from provium_cloud.state.models import RunHistory, RunInfo
 
-    if isinstance(value, Run):
+    if isinstance(value, RunInfo):
         return {**value.model_dump(mode="json"), "progress": value.progress}
-    if isinstance(value, RunPage):
+    if isinstance(value, RunHistory):
         return {
             "items": [json_result(run) for run in value.items],
             "next_cursor": value.next_cursor,

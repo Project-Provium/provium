@@ -119,3 +119,53 @@ def test_standalone_invalid_configuration_and_unsupported_fields(
     metadata.setup_inputs = [field]
     with pytest.raises(ValueError, match="conflicting"):
         prepare_procedure("custom", deployment)
+
+
+def test_artifact_binding_projects_before_job_routing(graph, deployment):
+    graph["nodes"]["join"] = graph["nodes"].pop("count")
+    graph["targets"]["count"] = "$nodes.join.word_count"
+    plan = prepare_pipeline(
+        graph,
+        deployment,
+        targets=["count"],
+        artifact_bindings={"tokens": "ground-truth.pa"},
+        overrides={"job_queue": "evaluation"},
+    )
+    assert list(plan.tasks) == ["join"]
+    assert plan.graph.inputs == {}
+    assert plan.tasks["join"].settings.job_queue == "evaluation"
+    assert plan.tasks["join"].inputs["tokens"] == "$nodes.tokenize.destination"
+    assert (
+        plan.artifact_bindings["$nodes.tokenize.destination"].source
+        == "ground-truth.pa"
+    )
+    assert plan.graph.nodes.keys() == plan.tasks.keys()
+    direct = prepare_pipeline(
+        graph,
+        deployment,
+        targets=["tokens"],
+        artifact_bindings={"destination": "ground-truth.pa"},
+    )
+    assert not direct.tasks
+    assert direct.targets == {"tokens": "$nodes.tokenize.destination"}
+
+
+@pytest.mark.parametrize(
+    "bindings, message",
+    [
+        ({"missing": "a.pa"}, "unknown"),
+        ({"tokens": "a.pa", "nodes.tokenize.destination": "b.pa"}, "duplicate"),
+        ({"destination": "a.pa"}, "ambiguous"),
+    ],
+)
+def test_invalid_artifact_bindings(graph, deployment, bindings, message):
+    graph["nodes"]["other"] = graph["nodes"]["tokenize"]
+    graph["targets"]["other"] = "$nodes.other.destination"
+    with pytest.raises(ValueError, match=message):
+        prepare_pipeline(graph, deployment, artifact_bindings=bindings)
+
+
+@pytest.mark.parametrize("source", ["", {"location": "incomplete.pa"}])
+def test_invalid_artifact_sources_fail_offline(graph, deployment, source):
+    with pytest.raises(ValueError):
+        prepare_pipeline(graph, deployment, artifact_bindings={"tokens": source})

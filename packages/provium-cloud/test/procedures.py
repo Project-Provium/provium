@@ -113,3 +113,37 @@ OPTIONAL = ProcedureDefinition(
     "cloud.tests.Optional", "procedures:Optional", "Optional", None, OptionalContract
 )
 Optional.definition = OPTIONAL
+
+
+class PairContract(ProcedureContract[None]):
+    class SetupInputs(ProcedureInputs):
+        prefix = input_field(DOCUMENT)
+
+    class Inputs(ProcedureInputs):
+        source = input_field(DOCUMENT)
+
+    class Outputs(ProcedureOutputs):
+        combined = output(DOCUMENT)
+        copied = output(DOCUMENT)
+
+
+class Pair(
+    Procedure[None, PairContract.SetupInputs, PairContract.Inputs, PairContract.Outputs]
+):
+    def setup(self, context, configuration, inputs):
+        with inputs.prefix.open() as reader:
+            self.prefix = reader.read()
+
+    def process(self, context, configuration, inputs, outputs):
+        with inputs.source.open() as reader:
+            text = reader.read()
+        with outputs.combined.open() as writer:
+            writer.write(self.prefix + text)
+        with outputs.copied.open() as writer:
+            writer.write(text)
+
+
+PAIR = ProcedureDefinition(
+    "cloud.tests.Pair", "procedures:Pair", "Pair", None, PairContract
+)
+Pair.definition = PAIR

@@ -67,3 +67,53 @@ def test_backend_location_mismatch_and_custom_factory(tmp_path, monkeypatch):
         lambda **kwargs: [SimpleNamespace(load=lambda: lambda options: sentinel)],
     )
     assert open_artifacts(BackendConfiguration(backend="custom")) is sentinel
+
+
+def test_managed_artifact_can_be_bound_again_without_copy(tmp_path, document):
+    with open_artifacts(
+        BackendConfiguration(
+            backend="file", options={"location": str(tmp_path / "store")}
+        )
+    ) as store:
+        uploaded = store.put(str(document))
+        assert store.put(uploaded["location"]) == uploaded
+        assert len(list((tmp_path / "store").rglob("*.pa"))) == 1
+
+
+def test_external_file_under_cache_directory_is_pinned(tmp_path, document):
+    cache = tmp_path / "store"
+    with open_artifacts(
+        BackendConfiguration(backend="file", options={"location": str(cache)})
+    ) as store:
+        incoming = cache / "artifacts" / "incoming.pa"
+        incoming.parent.mkdir()
+        document.rename(incoming)
+        reference = store.put(str(incoming))
+        incoming.unlink()
+        assert Path(store.materialize(reference)).is_file()
+
+
+def test_remote_verification_releases_downloads_in_long_running_controller(
+    tmp_path, document, monkeypatch
+):
+    from shutil import copyfile
+    from unittest.mock import Mock
+
+    monkeypatch.setattr("boto3.client", lambda *a, **kw: sdk)
+    sdk = Mock()
+    sdk.download_file.side_effect = lambda bucket, key, dest: copyfile(document, dest)
+    with open_artifacts(
+        BackendConfiguration(
+            backend="s3",
+            options={
+                "location": "s3://bucket/cache",
+                "scratch_directory": str(tmp_path),
+            },
+        )
+    ) as backend:
+        reference = backend.inspect(str(document))
+        reference["location"] = "s3://bucket/cache/file.pa"
+        backend.verify(
+            {"output": reference}, {"output": reference["fingerprint"]["provenance"]}
+        )
+        assert not list(tmp_path.glob("provium-downloads-*/download-*.pa"))

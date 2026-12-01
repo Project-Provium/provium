@@ -2,19 +2,17 @@
 
 import argparse
 
-from provium_cloud.cli.aws.arguments import (
-    assignments,
+from provium_cloud.cli.arguments import (
     configure_invocation,
-    deployment,
+    connect,
     invocation,
 )
-from provium_cloud.cli.aws.commands.base import AWSAction
-from provium_cloud.client import CloudClient
+from provium_cloud.cli.commands.base import CloudAction
 from provium_cloud.invocations.models import InvocationPlan
-from provium_cloud.state.models import Run
+from provium_cloud.state.models import RunInfo
 
 
-class PlanCommand(AWSAction):
+class PlanCommand(CloudAction):
     name = "plan"
     help = "Validate and resolve a graph and scheduling routes without submitting work"
 
@@ -22,10 +20,11 @@ class PlanCommand(AWSAction):
         configure_invocation(parser)
 
     def action(self, arguments: argparse.Namespace) -> InvocationPlan:
-        return invocation(arguments, deployment(arguments))
+        with connect(arguments) as client:
+            return client.plan(invocation(arguments))
 
 
-class EnqueueCommand(AWSAction):
+class EnqueueCommand(CloudAction):
     name = "enqueue"
     help = "Durably enqueue a procedure or pipeline input set"
 
@@ -33,10 +32,6 @@ class EnqueueCommand(AWSAction):
         configure_invocation(parser)
         parser.add_argument("--request-id", help="Idempotency key for this submission")
 
-    def action(self, arguments: argparse.Namespace) -> Run:
-        config = deployment(arguments)
-        plan = invocation(arguments, config)
-        with CloudClient(config) as client:
-            return client.enqueue(
-                plan, assignments(arguments.input), request_id=arguments.request_id
-            )
+    def action(self, arguments: argparse.Namespace) -> RunInfo:
+        with connect(arguments) as client:
+            return client.submit(invocation(arguments))

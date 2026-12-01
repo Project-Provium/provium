@@ -10,14 +10,14 @@ from provium.procedure.discovery import discover_procedure_catalogs
 from provium_pipeline.workers import Worker
 
 from provium_cloud.artifacts import ArtifactReference
-from provium_cloud.client import CloudClient
 from provium_cloud.deployment import CloudDeployment
 from provium_cloud.invocations.planning import resolve_record
+from provium_cloud.runtime import CloudRuntime
 from provium_cloud.state.models import Generation
 
 
 def _execute(
-    client: CloudClient, key: str, generation: Generation, lost: Event, interval: float
+    client: CloudRuntime, key: str, generation: Generation, lost: Event, interval: float
 ) -> dict[str, ArtifactReference]:
     started = monotonic()
     payload = generation.payload
@@ -97,7 +97,7 @@ def execute_job(
     job_id: str | None = None,
     lease_seconds: float = 60,
 ) -> bool:
-    with CloudClient(deployment) as client:
+    with CloudRuntime(deployment) as client:
         owner = client.coordinator.claim(
             key, number, attempt, job_id=job_id, ttl=lease_seconds
         )

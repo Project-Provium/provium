@@ -6,7 +6,11 @@ from provium.cli import run
 
 
 @pytest.fixture
-def deployment_file(tmp_path):
+def deployment_file(tmp_path, monkeypatch):
+    from infrastructure.aws.runtime.live_test import running_controller
+    from provium_cloud.deployment import load_deployment
+    from provium_cloud.execution.controller import Controller
+
     path = tmp_path / "deployment.yaml"
     path.write_text(
         yaml.safe_dump(
@@ -25,19 +29,22 @@ def deployment_file(tmp_path):
             }
         )
     )
-    return path
+    monkeypatch.setattr(
+        Controller, "serve", lambda self, *, interval, stop: stop.wait()
+    )
+    with running_controller(load_deployment(path)) as url:
+        monkeypatch.setenv("PROVIUM_CLOUD_URL", url)
+        yield path
 
 
 def test_cli_enqueue_inspect_cancel_retry_and_list(deployment_file, document, capsys):
     capsys.readouterr()
-    args = ["cloud", "aws"]
-    dep = ["-d", str(deployment_file)]
+    args = ["cloud"]
     assert (
         run(
             [
                 *args,
                 "enqueue",
-                *dep,
                 "--procedure",
                 "provium_text_pipeline_example.TokenizeV1",
                 "--input",
@@ -53,11 +60,11 @@ def test_cli_enqueue_inspect_cancel_retry_and_list(deployment_file, document, ca
     assert record["progress"]["total"] == 1
     assert record["tasks"]["procedure"]["plan"]["settings"]["job_queue"] == "urgent"
     for action in ["status", "inspect", "cancel", "retry"]:
-        assert run([*args, action, *dep, identity]) == 0
+        assert run([*args, action, identity]) == 0
         assert json.loads(capsys.readouterr().out)["id"] == identity
-    assert run([*args, "list", *dep, "--status", "queued"]) == 0
+    assert run([*args, "list", "--status", "queued"]) == 0
     assert len(json.loads(capsys.readouterr().out)["items"]) == 1
-    assert run([*args, "wait", *dep, identity, "--timeout", "0"]) == 2
+    assert run([*args, "wait", identity, "--timeout", "0"]) == 2
     assert "timed out" in capsys.readouterr().err
 
 
@@ -65,16 +72,13 @@ def test_plan_never_opens_backends(deployment_file, monkeypatch, capsys):
     def forbidden(*args, **kwargs):
         pytest.fail("planning must not open backends")
 
-    monkeypatch.setattr("provium_cloud.client.open_state", forbidden)
-    monkeypatch.setattr("provium_cloud.client.open_artifacts", forbidden)
+    monkeypatch.setattr("provium_cloud.runtime.open_state", forbidden)
+    monkeypatch.setattr("provium_cloud.runtime.open_artifacts", forbidden)
     assert (
         run(
             [
                 "cloud",
-                "aws",
                 "plan",
-                "-d",
-                str(deployment_file),
                 "--procedure",
                 "provium_text_pipeline_example.TokenizeV1",
             ]
@@ -104,7 +108,7 @@ def test_plan_never_opens_backends(deployment_file, monkeypatch, capsys):
 )
 def test_management_help(action):
     with pytest.raises(SystemExit) as result:
-        run(["cloud", "aws", action, "--help"])
+        run(["cloud", action, "--help"])
     assert result.value.code == 0
 
 
@@ -129,16 +133,11 @@ def test_cli_pipeline_and_deployment_overrides(
     capsys.readouterr()
     args = [
         "cloud",
-        "aws",
         "plan",
-        "-d",
-        str(deployment_file),
         "-f",
         str(path),
-        "--region",
-        "us-west-2",
-        "--deployment-set",
-        "defaults.job_queue=other",
+        "--job-queue",
+        "other",
     ]
     assert run(args) == 0
     assert (
@@ -150,10 +149,7 @@ def test_cli_pipeline_and_deployment_overrides(
         capsys.readouterr()
     args = [
         "cloud",
-        "aws",
         "enqueue",
-        "-d",
-        str(deployment_file),
         "--procedure",
         "provium_text_pipeline_example.TokenizeV1",
     ]
@@ -173,30 +169,28 @@ def test_cli_execution_artifact_and_wait_actions(
     # Native CLI routing is exercised; only the external compute service is replaced.
     from cloud_fixtures import LocalBatch, finish
 
-    from provium_cloud import CloudClient
     from provium_cloud.execution.controller import Controller
+    from provium_cloud.runtime import CloudRuntime
 
-    with CloudClient.from_file(deployment_file) as client:
+    with CloudRuntime.from_file(deployment_file) as client:
         executor = LocalBatch()
         record = client.enqueue_procedure(
             "provium_text_pipeline_example.TokenizeV1", {"source": str(document)}
         )
         result = finish(client, Controller(client, executor=executor), executor, record)
     capsys.readouterr()
-    prefix = ["cloud", "aws"]
-    dep = ["-d", str(deployment_file)]
-    assert run([*prefix, "wait", *dep, result.id]) == 0
+    prefix = ["cloud"]
+    assert run([*prefix, "wait", result.id]) == 0
     capsys.readouterr()
-    assert run([*prefix, "inspect", *dep, result.id, "--node", "procedure"]) == 0
+    assert run([*prefix, "inspect", result.id, "--node", "procedure"]) == 0
     computation = json.loads(capsys.readouterr().out)["key"]
-    assert run([*prefix, "lookup", *dep, computation]) == 0
+    assert run([*prefix, "lookup", computation]) == 0
     assert json.loads(capsys.readouterr().out)["outputs"]
     assert (
         run(
             [
                 *prefix,
                 "fetch",
-                *dep,
                 result.id,
                 "destination",
                 str(tmp_path / "fetch.pa"),
@@ -205,9 +199,14 @@ def test_cli_execution_artifact_and_wait_actions(
         == 0
     )
     capsys.readouterr()
-    assert run([*prefix, "controller", *dep, "--once"]) == 0
-    monkeypatch.setattr(Controller, "serve", lambda *args, **kwargs: None)
-    assert run([*prefix, "controller", *dep]) == 0
+    from unittest.mock import Mock
+
+    import uvicorn
+
+    serve = Mock()
+    monkeypatch.setattr(uvicorn, "run", serve)
+    assert run([*prefix, "controller", "-d", str(deployment_file)]) == 0
+    assert serve.call_args.kwargs["host"] == "127.0.0.1"
     assert not capsys.readouterr().out
     monkeypatch.setenv("PROVIUM_CLOUD_DEPLOYMENT", client.deployment.model_dump_json())
     monkeypatch.setattr(
@@ -238,8 +237,8 @@ def test_cli_execution_artifact_and_wait_actions(
         def logs(self, *args, **kwargs):
             return {"events": [], "next_cursor": None}
 
-    monkeypatch.setattr("provium_cloud.cli.aws.commands.execution.BatchExecutor", Logs)
-    assert run([*prefix, "logs", *dep, "job"]) == 0
+    monkeypatch.setattr("provium_cloud.server.BatchExecutor", Logs)
+    assert run([*prefix, "logs", "job"]) == 0
     assert json.loads(capsys.readouterr().out)["events"] == []
 
 
@@ -250,10 +249,10 @@ def test_batch_worker_command_executes_in_a_fresh_process(deployment_file, docum
 
     from cloud_fixtures import LocalBatch
 
-    from provium_cloud import CloudClient
     from provium_cloud.execution.controller import Controller
+    from provium_cloud.runtime import CloudRuntime
 
-    with CloudClient.from_file(deployment_file) as client:
+    with CloudRuntime.from_file(deployment_file) as client:
         executor = LocalBatch()
         record = client.enqueue_procedure(
             "provium_text_pipeline_example.TokenizeV1", {"source": str(document)}
@@ -266,7 +265,6 @@ def test_batch_worker_command_executes_in_a_fresh_process(deployment_file, docum
                 "-m",
                 "provium",
                 "cloud",
-                "aws",
                 "worker",
                 "--computation",
                 key,
@@ -286,3 +284,61 @@ def test_batch_worker_command_executes_in_a_fresh_process(deployment_file, docum
         )
         assert json.loads(result.stdout) == {"executed": True}
         assert client.get_run(record.id).status == "succeeded"
+
+
+def test_cli_artifact_bindings_plan_and_enqueue(
+    deployment_file, document, tmp_path, capsys
+):
+    from cloud_fixtures import graph
+
+    capsys.readouterr()
+    path = tmp_path / "pipeline.yaml"
+    path.write_text(yaml.safe_dump(graph()))
+    opts = ["-f", str(path), "--target", "count"]
+    base = ["cloud"]
+    assert run([*base, "plan", *opts, "--override", "destination=not-uploaded.pa"]) == 0
+    plan = json.loads(capsys.readouterr().out)
+    assert set(plan["tasks"]) == {"count"}
+    assert (
+        plan["artifact_bindings"]["$nodes.tokens.destination"]["source"]
+        == "not-uploaded.pa"
+    )
+    assert (
+        run(
+            [
+                *base,
+                "enqueue",
+                *opts,
+                "--override",
+                f"inputs.document={document}",
+                "--job-queue",
+                "evaluation",
+            ]
+        )
+        == 0
+    )
+    record = json.loads(capsys.readouterr().out)
+    assert record["artifact_bindings"]["$inputs.document"]["fingerprint"][
+        "type"
+    ].endswith("DocumentV1")
+    assert record["tasks"]["tokens"]["plan"]["settings"]["job_queue"] == "evaluation"
+    for extra in (
+        ["--override", "count="],
+        ["--override", "count=a.pa", "--override", "count=b.pa"],
+    ):
+        assert run([*base, "plan", *opts, *extra]) == 2
+        capsys.readouterr()
+    assert (
+        run(
+            [
+                *base,
+                "plan",
+                "--procedure",
+                "unused",
+                "--override",
+                "output=input.pa",
+            ]
+        )
+        == 2
+    )
+    assert "pipeline" in capsys.readouterr().err

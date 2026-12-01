@@ -6,7 +6,7 @@ artifact backend to store verified inputs and outputs. It has no dependency on
 `provium-dispatch`.
 
 Pipeline graphs and deployment configurations have no registered name. Supply the
-graph or procedure and its scheduling configuration when you enqueue a run.
+graph or procedure when you enqueue a run. The controller owns the deployment configuration.
 
 For a disposable environment that builds an image, runs real AWS tests, and cleans
 up afterward, use [Testing on AWS](cloud-testing.md). That tooling is separate from
@@ -24,8 +24,7 @@ python -m pip install -e ./packages/provium \
 ```
 
 For a published release, install `provium-cloud[aws,postgres]` and your own procedure
-packages. Install the same procedure and artifact packages in the submitting
-application and the Batch worker image. Workers verify that their contract and
+packages. Install the same procedure and artifact packages on the controller and in the Batch worker image. Workers verify that their contract and
 configuration match the admitted plan.
 
 The package exports `CloudClient`, deployment models, `load_deployment`, and
@@ -35,9 +34,9 @@ The package exports `CloudClient`, deployment models, `load_deployment`, and
 
 ```mermaid
 flowchart LR
-    client["CLI / Python client"] --> state["State backend"]
-    client --> artifacts["Artifact backend"]
-    controller["Controller"] <--> state
+    client["CLI / Python client"] -->|HTTP| controller["Persistent controller"]
+    controller <--> state["State backend"]
+    controller <--> artifacts["Artifact backend"]
     controller --> batch["AWS Batch"]
     batch --> worker["Worker process"]
     worker <--> state
@@ -79,13 +78,15 @@ routes:
     timeout: 10m
 ```
 
-Set `PROVIUM_CLOUD_DATABASE_URL` in every client, controller, and worker environment
+Set `PROVIUM_CLOUD_DATABASE_URL` in each controller and worker environment
 that opens PostgreSQL state. The configured database must already exist; the
-backend initializes its tables automatically. Put the environment variable's
+backend creates its tables on first use and applies pending migrations when the
+upgraded controller or worker opens the database. Existing unversioned databases
+keep their run history. Put the environment variable's
 **name**, rather than its secret value, in YAML: the deployment configuration is
 stored in state and passed to Batch workers.
 
-All participants must reach the same database and artifact namespace. For local
+The controller and workers must reach the same database and artifact namespace. For local
 execution tests, `state.backend: sqlite` accepts `options.path`; `artifacts.backend:
 file` accepts `options.location`. A SQLite file or local artifact directory on your
 laptop is not automatically accessible to Batch containers. Use PostgreSQL and S3
@@ -105,7 +106,7 @@ roles, and the image in existing Batch job definitions and queues.
 
 The worker image needs the `provium` executable and the installed cloud, procedure,
 and artifact packages. Its entrypoint must permit Batch's command override:
-`provium cloud aws worker --computation ... --generation ... --attempt ...`.
+`provium cloud worker --computation ... --generation ... --attempt ...`.
 The adapter supplies serialized configuration in `PROVIUM_CLOUD_DEPLOYMENT`;
 Batch supplies `AWS_BATCH_JOB_ID`. The worker also needs its database connection
 variable and artifact permissions. Configure credentials through the task/job
@@ -120,6 +121,15 @@ CloudWatch read access.
 The runtime does not provision these resources, inject database passwords, or
 install a controller service. The [test harness](cloud-testing.md) supplies those
 pieces specifically for its temporary environment.
+
+### Upgrading an existing deployment
+
+Update the worker image before starting the new controller. Its Batch job command
+is now `provium cloud worker`. Point the controller at the existing state and
+artifact stores to retain run history and computation reuse. In submission
+scripts, replace `provium cloud aws ACTION -d deployment.yaml` with
+`provium cloud ACTION` and configure the controller URL. Python applications
+replace `CloudClient.from_file(...)` with `CloudClient()` or `CloudClient(url)`.
 
 ## Enqueue a pipeline
 
@@ -142,41 +152,46 @@ targets:
   count: $nodes.count.word_count
 ```
 
-Create a typed artifact, validate the configuration, and inspect the plan:
+Start the controller in its own process or under a service manager. The default listener is `http://127.0.0.1:8765`. The process serves HTTP and reconciles queued work every two seconds. Change the interval with `--interval`. Restarting against the same state and artifact stores resumes admitted work.
+
+```bash
+provium cloud validate -d deployment.yaml
+provium cloud controller -d deployment.yaml
+```
+
+On the submitting machine, the CLI and Python client use the default listener or the URL in `~/.config/provium/cloud.toml` (or a project's `.provium/*.toml`):
+
+```toml
+[cloud]
+controller_url = "https://controller.example.org"
+```
+
+`PROVIUM_CLOUD_URL` overrides the file setting. A command can select an endpoint with `--controller-url`. A remote listener requires `PROVIUM_CLOUD_TOKEN` on the controller and its clients. Use a TLS reverse proxy or an SSH tunnel for remote access. Bearer-token holders can manage all jobs in the deployment. Clients need network access to the controller. The controller and workers hold the storage and provider credentials.
+
+In a second terminal, create a typed artifact and inspect the plan:
 
 ```bash
 printf 'one two two\n' > document.txt
 provium artifact load provium_text_pipeline_example.DocumentV1 document.txt document.pa
-provium cloud aws validate -d deployment.yaml
-provium cloud aws plan -d deployment.yaml -f pipeline.yaml
+provium cloud plan -f pipeline.yaml
 ```
 
 `plan` resolves installed procedure contracts and scheduling without opening the
 state or artifact backends or submitting jobs. `enqueue` records the run and its inputs:
 
 ```bash
-provium cloud aws enqueue -d deployment.yaml -f pipeline.yaml \
+provium cloud enqueue -f pipeline.yaml \
   --input document=document.pa --request-id document-001
 ```
 
-The command prints a JSON run record. Save its `id` for later commands. In another
-process with access to the same backends, run:
-
-```bash
-provium cloud aws controller -d deployment.yaml
-```
-
-`--once` advances one reconciliation cycle; it does not wait for a whole pipeline.
-`--interval` controls the controller loop and defaults to two seconds. Restarting
-the controller resumes durable work. Multiple controllers coordinate through the
-state backend's serialized transactions.
+The command prints a JSON run record. Save its `id` to inspect progress from any client connected to the same controller.
 
 Select a subset of targets with repeatable `--target` flags. Each selection can be
 a target alias or `nodes.NODE.OUTPUT`. Standalone procedure submissions use the
 procedure's outputs directly:
 
 ```bash
-provium cloud aws enqueue -d deployment.yaml \
+provium cloud enqueue \
   --procedure provium_text_pipeline_example.TokenizeV1 \
   --input source=document.pa
 ```
@@ -187,20 +202,65 @@ example `--input setup_scale=2`. Pipeline nodes express configuration, tags, and
 setup bindings in the graph. Inputs use their declared artifact or value types;
 artifact inputs are typed artifact files, not arbitrary text files.
 
+### Supply a ground-truth artifact
+
+Use a finalized artifact to replace a graph output for one pipeline run. For the
+graph above, these commands evaluate the counter on three ground-truth tokens.
+
+```bash
+printf 'one\ntwo\nthree' > truth.txt
+provium artifact load provium_text_pipeline_example.TokensV1 truth.txt truth.pa
+provium cloud plan -f pipeline.yaml \
+  --override nodes.tokens.destination=truth.pa
+provium cloud enqueue -f pipeline.yaml \
+  --override nodes.tokens.destination=truth.pa --request-id count-evaluation-001
+```
+
+The plan contains only the counter. Enqueue checks the artifact type and retains a
+durable copy in the deployment's artifact backend. After enqueue returns, the
+worker can run even if the submitter removes the local file.
+
+```python
+from provium_cloud import CloudClient
+
+with CloudClient() as client:
+    run = client.enqueue_pipeline(
+        "pipeline.yaml", {},
+        artifact_bindings={"nodes.tokens.destination": "truth.pa"},
+    )
+    print(run.id, run.artifact_bindings)
+```
+
+Repeat `--override` to bind several ports. Keys can be a target alias,
+`nodes.NODE.PORT`, a unique output port name, or `inputs.NAME` for an artifact
+input. Target aliases take precedence over bare port names. Only bindings and
+inputs needed by the selected targets are resolved. For a multi-output producer,
+a requested sibling can still require the producer to run. Consumers of the
+bound port receive the supplied artifact in either case.
+
+To reuse a cloud result, use `cache:COMPUTATION_KEY/PORT` as the source. Use the
+producer task's `computation` field from a previous run in the same artifact and
+state namespace. Enqueue verifies the requested output of the latest successful
+generation and pins its location, identity and fingerprint. Python also accepts
+a pipeline `Artifact` or the artifact reference returned in `run.outputs`.
+
+The run's `input_set_id` covers its remaining ordinary inputs. Its
+`artifact_bindings` field records the effective bindings separately. Each task
+keys reuse on the fingerprints it actually consumes, including setup inputs.
+The same ground truth can reuse a previous evaluation. Reusing a request ID with
+a different effective binding fingerprint raises an error. Upgrade controllers
+sharing the namespace before submitting bound runs so they can read the new records.
+
 ### Override scheduling
 
 ```bash
-provium cloud aws enqueue -d deployment.yaml -f pipeline.yaml \
+provium cloud enqueue -f pipeline.yaml \
   --input document=document.pa \
   --job-queue priority --job-definition worker:2 --timeout 15m
-
-provium cloud aws plan -d deployment.yaml -f pipeline.yaml \
-  --deployment-set defaults.job_queue=priority --region us-east-1
 ```
 
-`--deployment-set KEY.PATH=VALUE` is repeatable and updates the deployment before
-planning; `--region` overrides its region. Direct job overrides apply after routing
-rules. A run retains the deployment and resolved task settings admitted with it;
+The daemon accepts `--deployment-set KEY.PATH=VALUE` and `--region` at startup.
+Per-invocation job settings apply after routing rules. A run retains the deployment and resolved task settings admitted with it;
 editing a YAML file does not rewrite existing runs.
 
 The runtime CLI does **not** load `.env` files automatically. The repository-root
@@ -249,13 +309,13 @@ new forced request; an old request ID still selects its original run.
 Replace `RUN_ID`, `COMPUTATION_KEY`, and `JOB_ID` with returned identifiers:
 
 ```bash
-provium cloud aws list -d deployment.yaml --status running --limit 20
-provium cloud aws status -d deployment.yaml RUN_ID
-provium cloud aws inspect -d deployment.yaml RUN_ID --node count
-provium cloud aws wait -d deployment.yaml RUN_ID --timeout 600
-provium cloud aws fetch -d deployment.yaml RUN_ID count result.pa
-provium cloud aws lookup -d deployment.yaml COMPUTATION_KEY
-provium cloud aws logs -d deployment.yaml JOB_ID --limit 100
+provium cloud list --status running --limit 20
+provium cloud status RUN_ID
+provium cloud inspect RUN_ID --node count
+provium cloud wait RUN_ID --timeout 600
+provium cloud fetch RUN_ID count result.pa
+provium cloud lookup COMPUTATION_KEY
+provium cloud logs JOB_ID --limit 100
 ```
 
 `inspect --node` returns shared computation generations, including Batch job IDs,
@@ -265,7 +325,7 @@ if none exist. `fetch` refuses to
 overwrite an existing destination unless `--overwrite` is supplied. For a
 standalone tokenize run, the output name is `destination` instead of `count`.
 
-`wait` polls state; it does not run a controller. Its `--timeout` limits the local
+`wait` polls the HTTP run endpoint; it does not run a controller. Its `--timeout` limits the local
 wait and does not cancel jobs. It returns nonzero for failed/canceled runs or a
 wait timeout. Successful management commands emit JSON; no `--json` flag is needed.
 
@@ -288,7 +348,7 @@ With a controller running separately:
 ```python
 from provium_cloud import CloudClient, __version__
 
-with CloudClient.from_file("deployment.yaml") as client:
+with CloudClient() as client:
     run = client.enqueue_pipeline(
         "pipeline.yaml",
         {"document": "document.pa"},
@@ -301,19 +361,9 @@ with CloudClient.from_file("deployment.yaml") as client:
 ```
 
 `enqueue_procedure(identifier, inputs, configuration=..., tags=..., force=...)`
-provides the standalone equivalent. To host a controller in your application:
-
-```python
-from provium_cloud import CloudClient
-from provium_cloud.execution.controller import Controller
-
-with CloudClient.from_file("deployment.yaml") as client:
-    Controller(client).serve()
-```
-
-`serve(stop=threading.Event(), interval=2)` supports controlled shutdown. `tick()`
-performs one cycle. See the [API reference](../reference/provium-cloud.md) for
-backend contracts and dependency injection.
+provides the standalone equivalent. Pass an explicit URL and optional token to
+`CloudClient(url, token=...)` to select a controller in code. For the REST
+endpoints and wire format, see the [API reference](../reference/provium-cloud.md#rest-api).
 
 ## Current boundaries
 

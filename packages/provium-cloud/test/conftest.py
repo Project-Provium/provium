@@ -26,7 +26,7 @@ def document(tmp_path):
 
 @pytest.fixture
 def test_catalog(monkeypatch):
-    from procedures import EMPTY, OPTIONAL, VALUES
+    from procedures import EMPTY, OPTIONAL, PAIR, VALUES
     from provium.procedure.discovery import discover_procedure_catalogs
 
     catalog = discover_procedure_catalogs()
@@ -38,6 +38,7 @@ def test_catalog(monkeypatch):
             EMPTY.identifier: EMPTY,
             VALUES.identifier: VALUES,
             OPTIONAL.identifier: OPTIONAL,
+            PAIR.identifier: PAIR,
         }.get(identifier) or original(identifier)
 
     monkeypatch.setattr(catalog, "resolve", resolve)

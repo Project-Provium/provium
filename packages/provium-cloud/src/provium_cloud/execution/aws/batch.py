@@ -41,7 +41,6 @@ class BatchExecutor:
                 "command": [
                     "provium",
                     "cloud",
-                    "aws",
                     "worker",
                     "--computation",
                     key,

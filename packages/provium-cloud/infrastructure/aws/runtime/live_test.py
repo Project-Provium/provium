@@ -2,18 +2,22 @@
 
 import json
 import os
+import socket
 import subprocess
 import time
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
+from threading import Thread
 
-import pytest
+import uvicorn
 from provium.session import session
 from provium_text_pipeline_example.artifact.word_count import WordCountV1Artifact
 
 from provium_cloud import CloudClient
 from provium_cloud.deployment import CloudDeployment
-from provium_cloud.execution.controller import Controller
-from provium_cloud.state.models import Run
+from provium_cloud.server import create_app
+from provium_cloud.state.models import RunInfo
 
 GRAPH = {
     "inputs": {"document": "provium_text_pipeline_example.DocumentV1"},
@@ -31,18 +35,39 @@ GRAPH = {
 }
 
 
-def complete(client: CloudClient, *runs: Run) -> list[Run]:
-    controller = Controller(client)
-    deadline = time.monotonic() + 600
-    while time.monotonic() < deadline:
-        controller.tick()
-        results = [client.get_run(run.id) for run in runs]
-        for result in results:
-            assert result.status not in ("failed", "canceled"), result.error
-        if all(result.status == "succeeded" for result in results):
-            return results
-        time.sleep(3)
-    pytest.fail("Live pipeline did not complete in 10 minutes")
+@contextmanager
+def running_controller(
+    deployment: CloudDeployment, *, interval: float = 2
+) -> Iterator[str]:
+    with socket.socket() as listener:
+        listener.bind(("127.0.0.1", 0))
+        url = f"http://127.0.0.1:{listener.getsockname()[1]}"
+        server = uvicorn.Server(
+            uvicorn.Config(
+                create_app(deployment, interval=interval),
+                log_level="warning",
+                ws="none",
+            )
+        )
+        thread = Thread(target=server.run, kwargs={"sockets": [listener]})
+        thread.start()
+        try:
+            deadline = time.monotonic() + 15
+            while not server.started:
+                if not thread.is_alive() or time.monotonic() >= deadline:
+                    raise RuntimeError("test controller failed to start")
+                time.sleep(0.01)
+            yield url
+        finally:
+            server.should_exit = True
+            thread.join()
+
+
+def complete(client: CloudClient, *runs: RunInfo) -> list[RunInfo]:
+    results = [client.wait(run.id, timeout=600, interval=0.5) for run in runs]
+    for result in results:
+        result.raise_for_failure()
+    return results
 
 
 def test_pipeline_procedure_deduplication_force_and_management(tmp_path: Path):
@@ -65,8 +90,6 @@ def test_pipeline_procedure_deduplication_force_and_management(tmp_path: Path):
             },
         }
     )
-    config = tmp_path / "deployment.json"
-    config.write_text(deployment.model_dump_json())
     text, document = tmp_path / "document.txt", tmp_path / "document.pa"
     text.write_text("one two two", encoding="utf-8")
     subprocess.run(
@@ -80,7 +103,7 @@ def test_pipeline_procedure_deduplication_force_and_management(tmp_path: Path):
         ],
         check=True,
     )
-    with CloudClient(deployment) as client:
+    with running_controller(deployment) as url, CloudClient(url) as client:
         first = client.enqueue_pipeline(
             GRAPH, {"document": str(document)}, request_id="first"
         )
@@ -135,14 +158,14 @@ def test_pipeline_procedure_deduplication_force_and_management(tmp_path: Path):
             assert (
                 forced.tasks[node].generation == duplicate.tasks[node].generation == 2
             )
-        # The native CLI uses the same PostgreSQL state and S3 artifacts.
-        args = ["provium", "cloud", "aws"]
+        # A separate CLI process submits to the same controller.
+        args = ["provium", "cloud"]
         response = subprocess.run(
             [
                 *args,
                 "enqueue",
-                "-d",
-                str(config),
+                "--controller-url",
+                url,
                 "--procedure",
                 "provium_text_pipeline_example.TokenizeV1",
                 "--input",
@@ -153,11 +176,14 @@ def test_pipeline_procedure_deduplication_force_and_management(tmp_path: Path):
             text=True,
         )
         identity = json.loads(response.stdout)["id"]
-        client.cancel(identity)
-        assert client.get_run(identity).status == "canceled"
-        complete(client, client.retry(identity))
+        # Cached work can finish between submission and cancellation.
+        canceled = client.cancel(identity)
+        if canceled.status == "canceled":
+            complete(client, client.retry(identity))
+        else:
+            canceled.raise_for_failure()
         status = subprocess.run(
-            [*args, "status", "-d", str(config), identity],
+            [*args, "status", "--controller-url", url, identity],
             check=True,
             capture_output=True,
             text=True,

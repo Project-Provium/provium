@@ -8,7 +8,8 @@ from pathlib import Path
 
 from pydantic import BaseModel, ConfigDict
 
-from provium_cloud.state.backends.sql import INDEX, INPUT_INDEX, SCHEMA, SQLTransaction
+from provium_cloud.state.backends.migrations import migrate
+from provium_cloud.state.backends.sql import SQLTransaction
 from provium_cloud.state.interface import StateTransaction
 
 
@@ -27,9 +28,8 @@ class SQLiteBackend:
         connection = sqlite3.connect(self.path, timeout=30)
         try:
             with connection:
-                connection.execute(SCHEMA)
-                connection.execute(INDEX)
-                connection.execute(INPUT_INDEX)
+                connection.execute("BEGIN IMMEDIATE")
+                migrate(connection, "sqlite")
         finally:
             connection.close()
 

@@ -14,7 +14,7 @@ def prepare_inputs(
     inputs: dict[str, Any],
     artifacts: ArtifactBackend,
 ) -> dict[str, Any]:
-    if inputs.keys() - plan.graph.inputs.keys():
+    if inputs.keys() - plan.graph.inputs.keys() - set(plan.pruned_inputs):
         raise ValueError("unknown invocation inputs")
     result: dict[str, Any] = {}
     for name, declaration in plan.graph.inputs.items():
@@ -29,7 +29,11 @@ def prepare_inputs(
                 raise ValueError(f"incompatible input type: {name}")
             result[name] = reference
     for reference in plan.targets.values():
-        if reference.startswith("$inputs.") and result[reference[8:]] is None:
+        if (
+            reference not in plan.artifact_bindings
+            and reference.startswith("$inputs.")
+            and result[reference[8:]] is None
+        ):
             raise ValueError(f"missing required output input: {reference[8:]}")
     catalog = discover_procedure_catalogs()
     for task in plan.tasks.values():
@@ -37,7 +41,11 @@ def prepare_inputs(
         for scope in ("inputs", "setup_inputs"):
             for field in getattr(contract.metadata, scope):
                 reference = getattr(task, scope).get(field.name)
-                if isinstance(reference, str) and reference.startswith("$inputs."):
+                if (
+                    isinstance(reference, str)
+                    and reference not in plan.artifact_bindings
+                    and reference.startswith("$inputs.")
+                ):
                     value: Any = result[reference[8:]]
                     absent = (
                         value is None
