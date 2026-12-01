@@ -31,9 +31,11 @@ class WorkQueue(Protocol):
     def progress(self, identity: int, state: str, detail: dict[str, Any]) -> None: ...
 
 
-class Coordinator(Protocol):
+class ResultReader(Protocol):
     def result(self, namespace: str, key: str) -> dict[str, Any] | None: ...
 
+
+class Coordinator(ResultReader, Protocol):
     def acquire(
         self,
         namespace: str,

@@ -3,7 +3,8 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, replace
-from typing import Any
+from dataclasses import field as dataclass_field
+from typing import TYPE_CHECKING, Any
 
 from provium.input_types import named_input_type
 from provium.procedure.config import ConfigurationSnapshot
@@ -18,6 +19,9 @@ from provium_pipeline.models import (
     refs,
 )
 
+if TYPE_CHECKING:
+    from provium_pipeline.store import Artifact
+
 
 @dataclass
 class Plan:
@@ -29,6 +33,9 @@ class Plan:
     output_types: dict[str, dict[str, str]]
     order: list[str]
     input_types: dict[str, str | dict[str, str]]
+    overrides: dict[str, Artifact] = dataclass_field(
+        default_factory=dict[str, "Artifact"]
+    )
 
 
 def build_plan(
@@ -172,15 +179,19 @@ def select_targets(plan: Plan, targets: list[str]) -> Plan:
         reference = plan.configuration.targets.get(target)
         if reference is None and target.startswith("nodes."):
             reference = "$" + target
-        if reference not in available:
+        if reference not in available and reference not in plan.overrides:
             raise ValueError(f"unknown target or node output: {target}")
         outputs[target] = reference
 
     needed: set[str] = set()
     inputs: set[str] = set()
+    overrides: dict[str, Artifact] = {}
     pending = list(outputs.values())
     while pending:
         reference = pending.pop()
+        if reference in plan.overrides:
+            overrides[reference] = plan.overrides[reference]
+            continue
         if reference.startswith("$inputs."):
             inputs.add(reference[8:])
             continue
@@ -209,6 +220,7 @@ def select_targets(plan: Plan, targets: list[str]) -> Plan:
         plan,
         configuration=configuration,
         input_types=dict(configuration.inputs),
+        overrides=overrides,
         order=[name for name in plan.order if name in needed],
         procedures={
             name: value for name, value in plan.procedures.items() if name in needed

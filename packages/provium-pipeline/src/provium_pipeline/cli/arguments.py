@@ -9,6 +9,17 @@ def configure_connection(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--json", action="store_true")
 
 
+def configure_overrides(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument(
+        "--override",
+        action="append",
+        default=[],
+        metavar="REF=SOURCE",
+        help="Bind a target, nodes.NODE.PORT or inputs.NAME to a finalized artifact "
+        "path or cache:COMPUTATION_KEY/PORT",
+    )
+
+
 def configure_graph(parser: argparse.ArgumentParser) -> None:
     """Declare the common graph options, preserving the existing CLI interface."""
     configure_connection(parser)

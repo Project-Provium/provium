@@ -2,18 +2,17 @@
 
 from __future__ import annotations
 
-from typing import Any, Protocol, cast
+from collections.abc import Mapping
+from pathlib import Path
+from typing import Any, cast
 
 from provium.semantic import computation_key, output_key
 
-from provium_pipeline.models import refs
-from provium_pipeline.planning import Plan
+from provium_pipeline.coordination import ResultReader as ResultReader
+from provium_pipeline.overrides import bind_overrides
+from provium_pipeline.planning import Plan, select_targets
 from provium_pipeline.store import Artifact, ArtifactStore
 from provium_pipeline.values import encode_value
-
-
-class ResultReader(Protocol):
-    def result(self, namespace: str, key: str) -> dict[str, Any] | None: ...
 
 
 def split_selector(selector: str) -> tuple[str, str]:
@@ -30,6 +29,20 @@ def split_selector(selector: str) -> tuple[str, str]:
     raise ValueError("expected pipeline.nodes.node.output or pipeline.outputs.output")
 
 
+def select_lookup(plan: Plan, selector: str) -> Plan:
+    pipeline, target = split_selector(selector)
+    if pipeline != plan.configuration.name:
+        raise ValueError(f"selector pipeline does not match {plan.configuration.name}")
+    if target.startswith("outputs."):
+        target = target.removeprefix("outputs.")
+        if target not in plan.configuration.outputs:
+            raise ValueError(f"unknown pipeline output: {target}")
+    try:
+        return select_targets(plan, [target])
+    except ValueError as error:
+        raise ValueError(f"unknown output reference: {target}") from error
+
+
 def lookup_artifact(
     plan: Plan,
     store: ArtifactStore,
@@ -37,12 +50,17 @@ def lookup_artifact(
     selector: str,
     *,
     backend: ResultReader | None = None,
+    overrides: Mapping[str, str | Path | Artifact] | None = None,
 ) -> Artifact:
-    pipeline, reference = split_selector(selector)
-    if pipeline != plan.configuration.name:
-        raise ValueError(f"selector pipeline does not match {plan.configuration.name}")
-    if inputs.keys() != plan.input_types.keys():
+    if overrides:
+        plan = bind_overrides(plan, store, overrides, backend=backend)
+    selected = select_lookup(plan, selector)
+    required = selected.input_types if plan.overrides else plan.input_types
+    if required.keys() - inputs.keys() or inputs.keys() - plan.input_types.keys():
         raise ValueError("input names do not match pipeline")
+    if plan.overrides:
+        inputs = {name: inputs[name] for name in selected.input_types}
+        plan = selected
     value_inputs = {
         f"$inputs.{name}": encode_value(declaration, inputs[name])
         for name, declaration in plan.input_types.items()
@@ -61,37 +79,8 @@ def lookup_artifact(
         if artifact.fingerprint["type"] != plan.input_types[name]:
             raise ValueError(f"incompatible pipeline input: {name}")
     values = {f"$inputs.{name}": artifact for name, artifact in values.items()}
-    if reference.startswith("outputs."):
-        alias = reference[len("outputs.") :]
-        if alias not in plan.configuration.outputs:
-            raise ValueError(f"unknown pipeline output: {alias}")
-        reference = plan.configuration.outputs[alias]
-    else:
-        reference = "$" + reference
-
-    needed: set[str] = set()
-    pending = [reference]
-    while pending:
-        ref = pending.pop()
-        if ref in values or ref in value_inputs:
-            continue
-        parts = ref.split(".")
-        if len(parts) != 3 or parts[0] != "$nodes":
-            raise ValueError(f"unknown output reference: {ref}")
-        _, name, output = parts
-        if name not in plan.output_types or output not in plan.output_types[name]:
-            raise ValueError(f"unknown output reference: {ref}")
-        if name in needed:
-            continue
-        needed.add(name)
-        node = plan.configuration.nodes[name]
-        for bindings in (node.inputs, node.setup_inputs):
-            for value in bindings.values():
-                pending.extend(refs(value))
-
-    for name in plan.order:
-        if name not in needed:
-            continue
+    values.update(selected.overrides)
+    for name in selected.order:
         node = plan.configuration.nodes[name]
         contract = plan.procedures[name].resolve_contract()
 
@@ -136,5 +125,5 @@ def lookup_artifact(
         for output_name, artifact in restored.items():
             if artifact.fingerprint["type"] != plan.output_types[name][output_name]:
                 raise ValueError(f"incompatible cached output: {name}.{output_name}")
-            values[f"$nodes.{name}.{output_name}"] = artifact
-    return values[reference]
+            values.setdefault(f"$nodes.{name}.{output_name}", artifact)
+    return values[next(iter(selected.configuration.outputs.values()))]

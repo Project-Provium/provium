@@ -12,7 +12,8 @@
 
 Execute typed procedure graphs, reuse cached computations, and publish requested
 artifacts. Supports per-item or per-stage scheduling, CSV batches, local/S3
-storage, and custom cache, publisher, and coordinator implementations.
+storage, per-run artifact overrides, and custom cache, publisher, and coordinator
+implementations.
 
 ## Installation
 

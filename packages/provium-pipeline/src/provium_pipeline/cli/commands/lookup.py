@@ -12,6 +12,7 @@ from provium.cli.command import Command
 from provium_pipeline.cli.arguments import (
     apply_configuration,
     assignments,
+    configure_overrides,
     configure_storage,
 )
 
@@ -54,9 +55,8 @@ class LookupCommand(Command):
         return prepared.plan, None
 
     def configure_inputs(self, parser: argparse.ArgumentParser) -> None:
-        parser.add_argument(
-            "--input", action="append", required=True, metavar="NAME=FILE"
-        )
+        parser.add_argument("--input", action="append", default=[], metavar="NAME=FILE")
+        configure_overrides(parser)
 
     def resolve_inputs(
         self,
@@ -66,20 +66,35 @@ class LookupCommand(Command):
     ) -> dict[str, Any]:
         from provium_pipeline.input_sets import inspect_inputs
 
-        return inspect_inputs(
-            store, assignments(arguments.input), plan.input_types if plan else None
+        inputs = assignments(arguments.input)
+        if plan and plan.overrides:
+            from provium_pipeline.lookup import select_lookup
+
+            selected = select_lookup(plan, arguments.reference)
+            if inputs.keys() - plan.input_types.keys():
+                raise ValueError("input names do not match pipeline")
+            inputs = {k: v for k, v in inputs.items() if k in selected.input_types}
+        return (
+            inspect_inputs(store, inputs, plan.input_types if plan else None)
+            if inputs
+            else {}
         )
 
     def execute(self, arguments: argparse.Namespace) -> int:
         try:
             from provium_pipeline.input_sets import input_set_hash
             from provium_pipeline.lookup import lookup_artifact
+            from provium_pipeline.overrides import bind_overrides
             from provium_pipeline.store import ArtifactStore
 
             plan, backend = self.prepare(arguments)
             with ArtifactStore(
                 arguments.store, scratch=arguments.scratch_directory
             ) as store:
+                if supplied := getattr(arguments, "override", []):
+                    plan = bind_overrides(
+                        plan, store, assignments(supplied), backend=backend
+                    )
                 inputs = self.resolve_inputs(arguments, store, plan)
                 artifact = lookup_artifact(
                     plan, store, inputs, arguments.reference, backend=backend
@@ -88,7 +103,9 @@ class LookupCommand(Command):
                 print(
                     json.dumps(
                         {
-                            "input_set_hash": input_set_hash(inputs),
+                            "input_set_hash": input_set_hash(inputs)
+                            if inputs
+                            else None,
                             "reference": arguments.reference,
                             "artifact": {
                                 "location": artifact.location,

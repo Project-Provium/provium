@@ -25,6 +25,7 @@ from provium_pipeline.models import (
     PipelineDefinition,
     Settings,
 )
+from provium_pipeline.overrides import bind_overrides
 from provium_pipeline.planning import (
     Plan,
     build_plan,
@@ -49,6 +50,7 @@ class Outcome:
     node: str | None = None
     reused: bool = False
     error: str | None = None
+    overrides: Mapping[str, Artifact] = field(default_factory=dict[str, Artifact])
 
 
 @dataclass
@@ -100,18 +102,44 @@ class ExecutionContext:
         strategy: str = "stage",
         targets: list[str] | None = None,
         publisher: Publisher | None = None,
+        overrides: Mapping[str, str | Path | Artifact] | None = None,
     ) -> None:
         if strategy not in {"item", "stage"}:
             raise ValueError("strategy must be item or stage")
         self.strategy = strategy
         self.plan = build_plan(configuration, definition, procedures)
+        if overrides:
+            self.plan = bind_overrides(
+                self.plan,
+                store,
+                overrides,
+                verify=verify_artifacts,
+                backend=coordinator,
+            )
+        self._materialized_overrides: dict[str, Artifact] = {}
+        protected_inputs = [
+            artifact.location for artifact in self.plan.overrides.values()
+        ]
         if targets is not None:
             self.plan = select_targets(self.plan, targets)
+        self._allowed_inputs = dict(
+            configuration.inputs if overrides else self.plan.input_types
+        )
+        self._plans_by_targets: dict[tuple[str, ...], Plan] = {}
+        self._default_plan = (
+            select_targets(self.plan, list(configuration.targets))
+            if overrides and targets is None and configuration.targets
+            else self.plan
+        )
         self.store = store
         self.publisher = (
             publisher
             if publisher is not None
-            else FilePublisher(store, input_types=self.plan.input_types)
+            else FilePublisher(
+                store,
+                input_types=self._allowed_inputs,
+                protected_inputs=protected_inputs,
+            )
         )
         self.verify_artifacts = verify_artifacts
         self.execution_settings = settings or ExecutionSettings()
@@ -240,12 +268,8 @@ class ExecutionContext:
                         steps[node] = {"state": "missing", "provenance": job.expected}
                         continue
                     outputs = self.store.verify(manifest, job.expected)
-                    state.values.update(
-                        {
-                            f"$nodes.{node}.{name}": artifact
-                            for name, artifact in outputs.items()
-                        }
-                    )
+                    for name, artifact in outputs.items():
+                        state.values.setdefault(f"$nodes.{node}.{name}", artifact)
                     steps[node] = {
                         "state": "completed",
                         "outputs": {
@@ -263,7 +287,7 @@ class ExecutionContext:
                 for name, ref in plan.configuration.outputs.items()
                 if ref in state.values
             }
-            report = _outcome_json(
+            report = outcome_json(
                 Outcome(
                     item,
                     "failed"
@@ -273,6 +297,7 @@ class ExecutionContext:
                     else "partial",
                     outputs,
                     error=state.error,
+                    overrides=plan.overrides,
                 )
             )
             report["nodes"] = {
@@ -377,15 +402,17 @@ class ExecutionContext:
         try:
             destinations = item.output_destinations
             if destinations is not None:
-                state.plan = select_targets(self.plan, list(destinations))
+                targets = tuple(destinations)
+                if targets not in self._plans_by_targets:
+                    self._plans_by_targets[targets] = select_targets(
+                        self.plan, list(targets)
+                    )
+                state.plan = self._plans_by_targets[targets]
             else:
-                state.plan = self.plan
+                state.plan = self._default_plan
+            state.values.update(state.plan.overrides)
             expected_names = set(state.plan.configuration.inputs)
-            allowed_names = (
-                set(self.plan.input_types)
-                if destinations is not None
-                else expected_names
-            )
+            allowed_names = self._allowed_inputs.keys()
             if (
                 expected_names - item.inputs.keys()
                 or item.inputs.keys() - allowed_names
@@ -399,7 +426,7 @@ class ExecutionContext:
             for name, value in item.inputs.items():
                 if name not in expected_names:
                     continue
-                declaration = self.plan.input_types[name]
+                declaration = state.plan.input_types[name]
                 if isinstance(declaration, dict):
                     label = f"Input {name!r}"
                     state.value_inputs[f"$inputs.{name}"] = encode_value(
@@ -472,6 +499,9 @@ class ExecutionContext:
         ):
             try:
                 for name, artifact in outputs.items():
+                    ref = plan.configuration.outputs[name]
+                    if ref in plan.overrides:
+                        artifact = self._materialize_artifact(state, ref)
                     state.published[name] = self.publisher.publish(
                         artifact, destinations[name], overwrite=bool(self.force)
                     )
@@ -497,7 +527,9 @@ class ExecutionContext:
         self._progress(state, status, outputs)
         if final or status in ("completed", "failed"):
             self._pipeline_seen.add(identity)
-            event = Outcome(state.item, status, outputs, error=state.error)
+            event = Outcome(
+                state.item, status, outputs, error=state.error, overrides=plan.overrides
+            )
             self.outcomes.append(event)
             self._notify(event)
 
@@ -570,12 +602,8 @@ class ExecutionContext:
         )
 
     def _accept(self, job: Job, outputs: dict[str, Artifact], reused: bool) -> None:
-        job.state.values.update(
-            {
-                f"$nodes.{job.node}.{name}": artifact
-                for name, artifact in outputs.items()
-            }
-        )
+        for name, artifact in outputs.items():
+            job.state.values.setdefault(f"$nodes.{job.node}.{name}", artifact)
         job.state.steps.add(job.node)
         notification = (
             job.state.identity if job.state.identity is not None else id(job.state),
@@ -649,14 +677,22 @@ class ExecutionContext:
                     self._failure(job, traceback.format_exc())
         return ready
 
+    def _materialize_artifact(self, state: State, ref: str) -> Artifact:
+        artifact = self._materialized_overrides.get(ref)
+        if artifact is None:
+            artifact = self.store.materialize(state.values[ref])
+            if ref in self.plan.overrides:
+                self._materialized_overrides[ref] = artifact
+        state.values[ref] = artifact
+        return artifact
+
     def _materialize(self, job: Job) -> None:
         node = self.plan.configuration.nodes[job.node]
 
         def resolve(reference: str) -> Any:
             if reference in job.state.value_inputs:
                 return job.state.value_inputs[reference]["value_input"]["value"]
-            artifact = self.store.materialize(job.state.values[reference])
-            job.state.values[reference] = artifact
+            artifact = self._materialize_artifact(job.state, reference)
             assert artifact.path is not None
             return artifact.path
 
@@ -957,8 +993,8 @@ class ExecutionContext:
             self._record(state, final=True)
 
 
-def _outcome_json(event: Outcome) -> dict[str, Any]:
-    return {
+def outcome_json(event: Outcome) -> dict[str, Any]:
+    report: dict[str, Any] = {
         "state": event.state,
         "node": event.node,
         "reused": event.reused,
@@ -968,3 +1004,9 @@ def _outcome_json(event: Outcome) -> dict[str, Any]:
         },
         "error": event.error,
     }
+    if event.overrides:
+        report["overrides"] = {
+            ref: {"location": artifact.location, **artifact.fingerprint}
+            for ref, artifact in event.overrides.items()
+        }
+    return report

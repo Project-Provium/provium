@@ -41,7 +41,7 @@ same rules. See [typed inputs](../guides/procedures.md#value-inputs-and-import-p
 
 ## Preparation
 
-`provium_pipeline.preparation.prepare_pipeline` accepts keyword-only `files`, `scratch_directory`, `definition_reference`, `workers`, `only`, and `force`. It selects exactly one graph and returns a `PreparedPipeline` with `plan`, `definition`, `overrides`, and resolved `settings`; `summary()` produces JSON-compatible planning information. It does not start workers or open a database.
+`provium_pipeline.preparation.prepare_pipeline` accepts keyword-only `files`, `scratch_directory`, `definition_reference`, `workers`, `only`, and `force`. It selects one graph and returns a `PreparedPipeline` with its plan, definition, and resolved settings. `PreparedPipeline.overrides` contains worker-count rules. Pass artifact bindings to `ExecutionContext(..., overrides=...)` when starting a run. `summary()` returns JSON-compatible planning information.
 
 `load_pipeline(*, files=(), scratch_directory=None)` selects the graph without constructing its execution plan. Registered names and profiles require dispatch preparation.
 
@@ -60,7 +60,7 @@ same rules. See [typed inputs](../guides/procedures.md#value-inputs-and-import-p
 | `assert_requests_are_valid(requests)` | Validate the complete request collection before execution. |
 | `publish(artifact, destination, *, overwrite=False)` | Materialize/publish an artifact and return its destination reference. |
 
-`FilePublisher(store, input_types=None)` supplies local/S3 artifact copying and destination compatibility checks. The execution context supplies its input declarations so custom values are not interpreted as paths; explicit `FilePath` inputs are protected from destination overwrites. Custom publishers own destination validation and overwrite semantics. Publication can partially succeed; a failure must not be reported as a successful request.
+`FilePublisher(store, *, protected_inputs=(), input_types=None)` copies local/S3 artifacts and checks destinations. The execution context passes override source locations as `protected_inputs` and uses input declarations to identify artifact and `FilePath` inputs. The publisher rejects destinations that would overwrite any of these sources. Custom publishers own destination validation and overwrite semantics. A publication failure can leave earlier successful copies in place.
 
 ::: provium_pipeline.requests.ExecutionRequest
 
@@ -78,11 +78,12 @@ same rules. See [typed inputs](../guides/procedures.md#value-inputs-and-import-p
 | `log_path` | Explicit log file; omitted logs go to stderr. |
 | `verify_artifacts=False` | Eagerly verify cached output bodies on reuse. |
 | `strategy="stage"` | `stage` or `item` scheduling. |
+| `overrides` | Per-run mapping from an artifact reference or target name to a finalized artifact path, `Artifact`, or `cache:COMPUTATION_KEY/PORT`. |
 | `targets`, `publisher` | Target selection and publication implementation. |
 
 Call `start(input_sets=(), *, on_step_finished=None, on_pipeline_finished=None)` inside the context. It starts once and returns immediately. Context exit joins workers and can raise executor failures. Individual request failures are represented in `execution.outcomes`.
 
-`Outcome` contains `input_set`, `state`, `outputs`, `node`, `reused`, and `error`. Callbacks are serialized through dispatching and are best effort; do not use callbacks as the sole durable record.
+`Outcome` contains `input_set`, `state`, `outputs`, `node`, `reused`, `error`, and `overrides`. Final outcomes report effective overrides by canonical graph reference. Callbacks are serialized through dispatching and are best effort; do not use callbacks as the sole durable record.
 
 ::: provium_pipeline.runtime.ExecutionContext
 
@@ -132,7 +133,7 @@ A `Lease` identifies namespace, key, owner, generation, and run. Implementations
 
 `provium_pipeline.input_sets.inspect_inputs(store, bindings, declarations=None)` returns verified artifact records and tagged value snapshots. Pass the plan's `input_types` to decode text bindings; without declarations, strings are artifact paths and typed Python values use their registered codecs. `input_set_hash(records)` includes logical names, artifact fingerprints, and encoded value types/content.
 
-`provium_pipeline.lookup.lookup_artifact(plan, store, inputs, selector, *, backend=None)` resolves `pipeline.nodes.node.port` or `pipeline.outputs.alias`. The optional `ResultReader` backend supplies `result(namespace, key)`; otherwise lookup reads store manifests. It returns an artifact reference without materializing its body and raises when a required result is unavailable. Persistent input-set indexes belong to dispatch.
+`provium_pipeline.lookup.lookup_artifact(plan, store, inputs, selector, *, backend=None, overrides=None)` resolves `pipeline.nodes.node.port` or `pipeline.outputs.alias`. The optional `ResultReader` backend supplies `result(namespace, key)`; otherwise lookup reads store manifests. It returns an artifact reference without materializing its body and raises when a required result is unavailable. Supply the same overrides used during execution to locate an evaluation result. Only inputs needed by that lookup are required when overrides are supplied. Persistent input-set indexes belong to dispatch.
 
 ::: provium_pipeline.lookup.lookup_artifact
 
@@ -142,11 +143,13 @@ A `Lease` identifies namespace, key, owner, generation, and run. Implementations
 | --- | --- |
 | `pipeline validate -f FILE` | Validate graph and contracts. |
 | `pipeline inspect -f FILE` | Inspect prepared execution. |
-| `pipeline status -f FILE --input NAME=PATH` | Inspect reusable computation state; `--outputs` includes output information. |
-| `pipeline run -f FILE --input NAME=PATH --output TARGET=PATH` | Execute and publish one request. |
+| `pipeline status -f FILE [--input NAME=VALUE] [--override REF=SOURCE]` | Inspect reusable computation state for the supplied bindings. |
+| `pipeline run -f FILE [--input NAME=VALUE] [--override REF=SOURCE] --output TARGET=PATH` | Execute and publish one request. |
 | `pipeline run -f FILE --csv FILE` | Execute per-row inputs/destinations. |
-| `pipeline lookup REF -f FILE --input NAME=PATH` | Locate cached intermediate or public output. |
+| `pipeline lookup REF -f FILE [--input NAME=VALUE] [--override REF=SOURCE]` | Locate a cached intermediate or public output using the effective bindings. |
 | `pipeline cache clear` | Clear eligible local computation entries. |
+
+Repeat `--override` for multiple bindings. On a CSV run, the bindings apply to every row. See the [pipeline guide](../guides/pipelines.md#evaluate-with-ground-truth-artifacts) for source formats, examples, and validation rules.
 
 Storage flags are `--store` and `--scratch-directory`; application defaults use `pipeline.*`. `--json` is available for structured output. See command `--help` for the full installed option set. `--outputs` is an inspection flag; `--output TARGET=PATH` requests publication.
 
