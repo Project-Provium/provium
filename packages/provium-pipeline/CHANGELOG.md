@@ -1,5 +1,13 @@
 # Changelog
 
+## [2.4.0](https://github.com/Project-Provium/provium/compare/provium-pipeline-v2.3.0...provium-pipeline-v2.4.0) (2026-12-01)
+
+
+### Features
+
+* **pipeline:** support per-run artifact overrides ([d9910c9](https://github.com/Project-Provium/provium/commit/d9910c9387d98231306ba404343f7d6a4c94c8ce))
+* **pipeline:** support per-run artifact overrides ([bf357a5](https://github.com/Project-Provium/provium/commit/bf357a5a1d9be8a5da7fb8a573fe0a71f7c92c79))
+
 ## [2.3.0](https://github.com/Project-Provium/provium/compare/provium-pipeline-v2.2.0...provium-pipeline-v2.3.0) (2026-11-04)
 
 

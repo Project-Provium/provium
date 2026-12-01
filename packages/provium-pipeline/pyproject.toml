@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "provium-pipeline"
-version = "2.3.0"
+version = "2.4.0"
 description = "Reusable provenance-addressed procedure pipeline execution"
 readme = "README.md"
 license = "MIT"
