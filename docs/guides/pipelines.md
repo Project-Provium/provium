@@ -93,9 +93,61 @@ provium pipeline run -f pipeline.yaml --input document=document.pa \
 
 Output destinations receive serialized Provium artifacts, regardless of filename extension. Use `provium artifact dump` to convert them to a procedure's supported external format.
 
-Destinations must be outside the managed cache, must not overwrite any request input, and must be unique across the request batch. Equivalent existing artifacts can be reused at their destinations.
+Choose unique destinations outside the managed cache. The default publisher protects request inputs and all supplied override files from being overwritten, even with `--force`. It can reuse an equivalent artifact already at the destination.
 
-Outputs are first committed to the cache, then copied to destinations. Published files are independent of cache retention. Existing destinations are checked for compatibility; incompatible files fail unless the applicable computation is forced. Publication is not an all-or-nothing transaction: if one destination fails, earlier successful copies remain and the request fails.
+Computed outputs are first committed to the cache, then copied to destinations. A requested target supplied by an override can be published directly. Published files are independent of cache retention. Existing destinations are checked for compatibility; incompatible files fail unless the applicable computation is forced. Publication is not an all-or-nothing transaction: if one destination fails, earlier successful copies remain and the request fails.
+
+## Evaluate with ground-truth artifacts
+
+Use a finalized artifact of the declared type to replace a stage's output for one run.
+For the text pipeline above, ground-truth tokens let you evaluate word counting directly.
+
+```bash
+printf 'one\ntwo\ntwo' > ground-truth-tokens.txt
+provium artifact load provium_text_pipeline_example.TokensV1 \
+  ground-truth-tokens.txt ground-truth-tokens.pa
+
+provium pipeline run -f pipeline.yaml \
+  --override tokens=ground-truth-tokens.pa --output word_count=evaluation.pa
+
+provium pipeline lookup text-processing.outputs.word_count -f pipeline.yaml \
+  --override tokens=ground-truth-tokens.pa
+```
+
+The run skips tokenization because only the tokenizer needs the original document.
+The counter reads the three supplied tokens and produces a word count of 3. In a
+graph with a multi-output procedure, requesting a sibling output can still require
+the producer. Its cache entry contains its own outputs, and consumers of the
+overridden port receive the supplied artifact.
+
+In Python, pass the same bindings to the execution context. An `Artifact` from a
+previous outcome or lookup can be passed directly in place of the path.
+
+```python
+from provium_pipeline import ArtifactStore, ExecutionContext, InputSet, load_documents
+
+if __name__ == "__main__":
+    graph, = load_documents(["pipeline.yaml"])
+    with ArtifactStore("./.provium/artifacts") as store:
+        with ExecutionContext(
+            graph, store, targets=["word_count"],
+            overrides={"nodes.tokenize.destination": "ground-truth-tokens.pa"},
+        ) as run:
+            run.start([InputSet({})])
+        print(run.outcomes[0].outputs["word_count"].location)
+```
+
+Repeat `--override` to supply several artifacts. Use a public target name,
+`nodes.NODE.PORT`, or `inputs.NAME` for a declared artifact input. A bare output
+port also works when unique and public target names take precedence. The same
+bindings apply to every request in a CSV run. Run and status JSON include the
+effective overrides for each request, with source locations and fingerprints.
+
+File sources are inspected once per binding. Keep the finalized files available
+and stable during the run. To use an indexed result by reference, supply
+`--override tokens=cache:COMPUTATION_KEY/PORT`, using the producing computation's
+64-character key and output port in the selected store. Cached references are
+verified when materialized, or eagerly with `--verify-artifacts`.
 
 ## CSV batches
 
@@ -120,6 +172,7 @@ Paths are relative to the process working directory, not the CSV's directory. Us
 | `--strategy stage` | Default. Process a stage across inputs before advancing, reducing repeated procedure/model loading. |
 | `--strategy item` | Advance one input through its requested graph before moving to another. |
 | `--workers nodes.tokenize=2` | Override the worker count for a node. |
+| `--override REF=SOURCE` | Supply an artifact for this run. Only dependencies still needed for the requested outputs are scheduled. |
 | `--only nodes.tokenize` | Restrict procedures allowed to execute. |
 | `--force nodes.tokenize` | Recompute selected work instead of reusing its result. |
 | `--verify-artifacts` | Read and verify cached artifacts during reuse. |
@@ -139,9 +192,15 @@ The default store is `./.provium/artifacts`. Local direct execution writes:
   results/<computation>.json
 ```
 
-A result manifest records one computation's accepted outputs, not a whole run. Computation keys depend on the procedure, configuration, and input fingerprints. They are stable across equivalent executions. Generation directories distinguish writes; run IDs identify individual executions and change on each run.
+| Identifier | What it indexes | How overrides affect it |
+| --- | --- | --- |
+| Input-set hash | A set of named inputs. Each name is paired with an artifact fingerprint or an encoded typed value. | Overrides are separate run bindings. The same named inputs retain the same hash across evaluations. |
+| Computation key | One procedure's result manifest. The key includes the procedure, configuration, and effective inputs and setup inputs. | Each consumer uses the supplied artifact's fingerprint, which includes type, content digest, and provenance. A matching key can reuse a previous result. |
 
-An input-set hash identifies the logical input bindings and their fingerprints. It excludes file paths, filenames, artifact UUIDs, pipeline identity, and run identity. Input names still matter. It is distinct from the computation key and artifact digest.
+For example, correcting a token changes the word counter's key. Repeating the
+evaluation with the same tokens can reuse the count. Procedures that receive the
+same inputs keep their keys. Copying a finalized artifact to another location
+preserves its fingerprint.
 
 Cached output metadata supplies the fingerprints needed for downstream keys. The graph alone cannot predict arbitrary output contents. By default, a cached rerun does not fetch and read every intermediate artifact body. Original inputs are inspected, and cached artifacts are materialized and verified when consumed or published. Use `--verify-artifacts` for eager verification. Metadata-only lookup can return a location whose file has subsequently disappeared.
 
@@ -160,6 +219,11 @@ provium pipeline lookup text-processing.nodes.tokenize.destination \
 ```
 
 Lookup reads result metadata and prints the artifact URI, or metadata with `--json`. It does not run missing procedures or copy the artifact. Named input sets are available through [dispatch lookup](dispatch.md#name-input-sets-and-look-up-artifacts).
+
+For an evaluation, pass the same `--override` bindings to `pipeline lookup`.
+Its JSON `input_set_hash` covers only the ordinary inputs needed for that lookup.
+In the ground-truth tokens example, the override supplies the counter's only
+input, so `input_set_hash` is `null` and lookup still returns the cached count.
 
 ## Logs, errors, and results
 

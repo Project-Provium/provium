@@ -5,7 +5,7 @@ from __future__ import annotations
 import argparse
 import json
 import sys
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING
 
 from provium.cli.command import Command
 
@@ -13,23 +13,11 @@ from provium_pipeline.cli.arguments import (
     assert_pipeline_is_selected,
     assignments,
     configure_graph,
+    configure_overrides,
 )
 
 if TYPE_CHECKING:
     from provium_pipeline.runtime import Outcome
-
-
-def outcome_json(event: Outcome) -> dict[str, Any]:
-    return {
-        "state": event.state,
-        "node": event.node,
-        "reused": event.reused,
-        "outputs": {
-            name: {"location": artifact.location, **artifact.fingerprint}
-            for name, artifact in event.outputs.items()
-        },
-        "error": event.error,
-    }
 
 
 class RunCommand(Command):
@@ -38,6 +26,7 @@ class RunCommand(Command):
 
     def configure(self, parser: argparse.ArgumentParser) -> None:
         configure_graph(parser)
+        configure_overrides(parser)
         parser.add_argument(
             "--discard-cache",
             action="store_true",
@@ -87,7 +76,7 @@ class RunCommand(Command):
             from provium.files import local_file
 
             from provium_pipeline.requests import CSVSource, ExecutionRequest
-            from provium_pipeline.runtime import ExecutionContext
+            from provium_pipeline.runtime import ExecutionContext, outcome_json
             from provium_pipeline.store import ArtifactStore
 
             if arguments.csv:
@@ -111,6 +100,7 @@ class RunCommand(Command):
                     prepared.plan.configuration,
                     store,
                     definition=prepared.definition,
+                    overrides=assignments(arguments.override),
                     workers=prepared.overrides,
                     only=arguments.only,
                     force=arguments.force,

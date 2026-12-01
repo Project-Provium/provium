@@ -5,7 +5,7 @@ from __future__ import annotations
 import os
 import shutil
 import tempfile
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import replace
 from pathlib import Path
 from typing import Any, Protocol, cast
@@ -38,13 +38,15 @@ class FilePublisher:
         self,
         store: ArtifactCache,
         *,
+        protected_inputs: Iterable[str] = (),
         input_types: Mapping[str, str | dict[str, str]] | None = None,
     ) -> None:
         self.store = store
+        self._protected_inputs = {location_identity(path) for path in protected_inputs}
         self.input_types = input_types or {}
 
     def assert_requests_are_valid(self, requests: Sequence[InputSet]) -> None:
-        inputs: set[Path | str] = set()
+        inputs = self._protected_inputs.copy()
         destinations: set[Path | str] = set()
         for request in requests:
             for name, value in request.inputs.items():

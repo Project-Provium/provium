@@ -12,6 +12,7 @@ from provium_pipeline.cli.arguments import (
     assert_pipeline_is_selected,
     assignments,
     configure_graph,
+    configure_overrides,
 )
 
 
@@ -21,6 +22,7 @@ class StatusCommand(Command):
 
     def configure(self, parser: argparse.ArgumentParser) -> None:
         configure_graph(parser)
+        configure_overrides(parser)
 
     def execute(self, arguments: argparse.Namespace) -> int:
         try:
@@ -49,6 +51,7 @@ class StatusCommand(Command):
                     prepared.plan.configuration,
                     store,
                     definition=prepared.definition,
+                    overrides=assignments(arguments.override),
                     workers=prepared.overrides,
                     only=arguments.only,
                     force=arguments.force,
