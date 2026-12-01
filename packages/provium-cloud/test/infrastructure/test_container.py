@@ -58,7 +58,6 @@ def test_live_suite_contract_locally(tmp_path, monkeypatch):
     from cloud_fixtures import LocalBatch
 
     from infrastructure.aws.runtime import live_test
-    from provium_cloud import CloudClient
     from provium_cloud.deployment import CloudDeployment
     from provium_cloud.execution.controller import Controller
 
@@ -90,11 +89,6 @@ def test_live_suite_contract_locally(tmp_path, monkeypatch):
     monkeypatch.setattr(
         live_test, "CloudDeployment", SimpleNamespace(model_validate=local_deployment)
     )
-    monkeypatch.setattr(
-        live_test,
-        "CloudClient",
-        lambda deployment: CloudClient(deployment, executor=executor),
-    )
-    monkeypatch.setattr(live_test, "Controller", LocalController)
-    monkeypatch.setattr(live_test.time, "sleep", lambda _: None)
+    monkeypatch.setattr("provium_cloud.server.Controller", LocalController)
+    monkeypatch.setattr(Controller, "provider", lambda self, deployment: executor)
     live_test.test_pipeline_procedure_deduplication_force_and_management(tmp_path)

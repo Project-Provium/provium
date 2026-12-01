@@ -4,32 +4,40 @@ import argparse
 import os
 from typing import Any
 
-from provium_cloud.cli.aws.arguments import configure_deployment, deployment
-from provium_cloud.cli.aws.commands.base import AWSAction
-from provium_cloud.client import CloudClient
-from provium_cloud.execution.aws.batch import BatchExecutor
-from provium_cloud.execution.controller import Controller
+from provium_cloud.cli.arguments import (
+    configure_connection,
+    configure_deployment,
+    connect,
+    deployment,
+)
+from provium_cloud.cli.commands.base import CloudAction
 
 
-class ControllerCommand(AWSAction):
+class ControllerCommand(CloudAction):
     name = "controller"
-    help = "Advance queued runs and reconcile AWS Batch jobs"
+    help = "Serve the REST API and schedule work for a deployment"
 
     def configure(self, parser: argparse.ArgumentParser) -> None:
         configure_deployment(parser)
-        parser.add_argument("--once", action="store_true")
+        parser.add_argument("--host", default="127.0.0.1")
+        parser.add_argument("--port", type=int, default=8765)
         parser.add_argument("--interval", type=float, default=2)
 
     def action(self, arguments: argparse.Namespace) -> None:
-        with CloudClient(deployment(arguments)) as client:
-            controller = Controller(client)
-            if arguments.once:
-                controller.tick()
-            else:
-                controller.serve(interval=arguments.interval)
+        import uvicorn
+
+        from provium_cloud.server import create_app
+
+        token = os.getenv("PROVIUM_CLOUD_TOKEN")
+        if arguments.host not in ("localhost", "127.0.0.1") and not token:
+            raise ValueError("set PROVIUM_CLOUD_TOKEN to listen beyond localhost")
+        app = create_app(
+            deployment(arguments), interval=arguments.interval, token=token
+        )
+        uvicorn.run(app, host=arguments.host, port=arguments.port, proxy_headers=False)
 
 
-class WorkerCommand(AWSAction):
+class WorkerCommand(CloudAction):
     name = "worker"
     help = "Execute an admitted computation inside a configured Batch job"
 
@@ -53,17 +61,18 @@ class WorkerCommand(AWSAction):
         }
 
 
-class LogsCommand(AWSAction):
+class LogsCommand(CloudAction):
     name = "logs"
     help = "Read an AWS Batch job’s CloudWatch log page"
 
     def configure(self, parser: argparse.ArgumentParser) -> None:
-        configure_deployment(parser)
+        configure_connection(parser)
         parser.add_argument("job_id")
         parser.add_argument("--cursor")
         parser.add_argument("--limit", type=int, default=100)
 
     def action(self, arguments: argparse.Namespace) -> dict[str, Any]:
-        return BatchExecutor(deployment(arguments).region).logs(
-            arguments.job_id, cursor=arguments.cursor, limit=arguments.limit
-        )
+        with connect(arguments) as client:
+            return client.logs(
+                arguments.job_id, cursor=arguments.cursor, limit=arguments.limit
+            )

@@ -9,8 +9,7 @@ import pytest
 from provium.cli import CommandGroup, discover_command_catalogs, run
 
 from provium_cloud import cli
-from provium_cloud.cli.aws.commands.aws import AWSCommand
-from provium_cloud.cli.aws.commands.validate import ValidateCommand
+from provium_cloud.cli.commands.validate import ValidateCommand
 
 
 def test_plugin_registration():
@@ -24,8 +23,7 @@ def test_plugin_registration():
     assert entries[0].load() is cli.plugin
     assert discover_command_catalogs().resolve("cloud") is cli.CloudCommand
     assert issubclass(cli.CloudCommand, CommandGroup)
-    assert cli.CloudCommand.catalog.resolve("aws") is AWSCommand
-    assert AWSCommand.catalog.resolve("validate") is ValidateCommand
+    assert cli.CloudCommand.catalog.resolve("validate") is ValidateCommand
     assert not any(
         entry.group == "console_scripts"
         for entry in distribution("provium-cloud").entry_points
@@ -36,8 +34,7 @@ def test_plugin_registration():
     "arguments",
     [
         ["cloud", "--help"],
-        ["cloud", "aws", "--help"],
-        ["cloud", "aws", "validate", "--help"],
+        ["cloud", "validate", "--help"],
     ],
 )
 def test_group_and_command_help(arguments, capsys):
@@ -49,7 +46,7 @@ def test_group_and_command_help(arguments, capsys):
 
 @pytest.mark.parametrize(
     "arguments",
-    [["cloud"], ["cloud", "aws"], ["cloud", "aws", "validate"], ["cloud", "unknown"]],
+    [["cloud"], ["cloud", "aws"], ["cloud", "validate"], ["cloud", "unknown"]],
 )
 def test_missing_or_unknown_arguments(arguments):
     with pytest.raises(SystemExit) as result:
@@ -65,7 +62,7 @@ def test_validate_deployment(tmp_path, capsys):
         "state: {backend: custom-state}\n",
         encoding="utf-8",
     )
-    assert run(["cloud", "aws", "validate", "-d", str(path)]) == 0
+    assert run(["cloud", "validate", "-d", str(path)]) == 0
     output = capsys.readouterr()
     assert json.loads(output.out) == {"valid": True, "provider": "aws"}
     assert not output.err
@@ -80,10 +77,7 @@ def test_validation_errors_are_reported_without_tracebacks(tmp_path, capsys, con
     if content is not None:
         path.write_text(content, encoding="utf-8")
     assert (
-        run(
-            ["cloud", "aws", "validate", "--deployment", str(path)], catalog=cli.catalog
-        )
-        == 2
+        run(["cloud", "validate", "--deployment", str(path)], catalog=cli.catalog) == 2
     )
     output = capsys.readouterr()
     assert not output.out

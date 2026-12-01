@@ -5,22 +5,6 @@ from typing import Any
 
 from provium_cloud.state.models import Computation, Run
 
-SCHEMA = """
-CREATE TABLE IF NOT EXISTS provium_cloud_state (
-    namespace TEXT NOT NULL, kind TEXT NOT NULL, identity TEXT NOT NULL,
-    status TEXT NOT NULL, input_set TEXT NOT NULL, data TEXT NOT NULL,
-    PRIMARY KEY (namespace, kind, identity)
-)
-"""
-INDEX = """
-CREATE INDEX IF NOT EXISTS provium_cloud_state_status
-ON provium_cloud_state (namespace, kind, status, identity)
-"""
-INPUT_INDEX = """
-CREATE INDEX IF NOT EXISTS provium_cloud_state_inputs
-ON provium_cloud_state (namespace, kind, input_set, identity)
-"""
-
 
 class SQLTransaction:
     def __init__(
@@ -59,7 +43,11 @@ class SQLTransaction:
         return None if value is None else Run.model_validate_json(value)
 
     def save_run(self, run: Run) -> None:
-        self._save("run", run.id, run.model_dump_json(), run.status, run.input_set_id)
+        # Older controllers reject unknown run fields. Keep unbound records compatible.
+        data = run.model_dump_json(
+            exclude=None if run.artifact_bindings else {"artifact_bindings"}
+        )
+        self._save("run", run.id, data, run.status, run.input_set_id)
 
     def get_computation(self, key: str) -> Computation | None:
         value = self._get("computation", key)

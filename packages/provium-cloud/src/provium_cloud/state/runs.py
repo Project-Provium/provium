@@ -5,6 +5,7 @@ from uuid import uuid4
 
 from provium.semantic import canonical_hash
 
+from provium_cloud.artifacts import ArtifactReference
 from provium_cloud.deployment import CloudDeployment
 from provium_cloud.invocations.models import InvocationPlan
 from provium_cloud.state.interface import StateBackend, StateTransaction
@@ -37,11 +38,23 @@ class RunStore:
         deployment: CloudDeployment,
         *,
         request_id: str | None = None,
+        artifact_bindings: dict[str, ArtifactReference] | None = None,
     ) -> Run:
         identity = {name: input_identity(value) for name, value in inputs.items()}
+        bindings = artifact_bindings or {}
+        if bindings.keys() != plan.artifact_bindings.keys():
+            raise ValueError("unresolved artifact bindings in run plan")
+        # Keep the existing request digest for unbound runs, including older records.
+        plan_identity = plan.model_dump(
+            mode="json", exclude={"artifact_bindings", "pruned_inputs"}
+        )
+        if bindings:
+            plan_identity["artifact_bindings"] = {
+                ref: artifact["fingerprint"] for ref, artifact in bindings.items()
+            }
         digest = canonical_hash(
             {
-                "plan": plan.model_dump(mode="json"),
+                "plan": plan_identity,
                 "inputs": identity,
                 "deployment": deployment.model_dump(mode="json"),
             }
@@ -61,6 +74,7 @@ class RunStore:
                 id=f"run_{int(tx.now * 1_000_000):020d}_{uuid4().hex}",
                 input_set_id=canonical_hash(identity),
                 inputs=inputs,
+                artifact_bindings=bindings,
                 targets=plan.targets,
                 tasks={name: Task(plan=task) for name, task in plan.tasks.items()},
                 deployment=deployment,
@@ -173,6 +187,8 @@ class RunStore:
 def resolve_reference(run: Run, reference: str | None) -> Any:
     if reference is None:
         return None
+    if reference in run.artifact_bindings:
+        return run.artifact_bindings[reference]
     if reference.startswith("$inputs."):
         return run.inputs[reference.removeprefix("$inputs.")]
     _, node, output = reference.split(".", 2)

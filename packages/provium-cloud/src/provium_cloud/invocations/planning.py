@@ -7,10 +7,56 @@ from typing import Any, cast
 from provium.procedure.config import ConfigurationSnapshot
 from provium.procedure.discovery import discover_procedure_catalogs
 from provium.provenance import ProcedureRecord
-from provium_pipeline.planning import build_plan, select_targets
+from provium_pipeline.models import refs
+from provium_pipeline.planning import Plan, build_plan, select_targets
 
 from provium_cloud.deployment import CloudDeployment, SchedulingOptions
-from provium_cloud.invocations.models import InvocationPlan, PipelineGraph, TaskPlan
+from provium_cloud.invocations.models import (
+    ArtifactBinding,
+    ArtifactSource,
+    InvocationPlan,
+    PipelineGraph,
+    TaskPlan,
+)
+
+
+def _artifact_bindings(
+    plan: Plan, sources: Mapping[str, ArtifactSource]
+) -> dict[str, ArtifactBinding]:
+    types = {
+        f"$nodes.{node}.{port}": kind
+        for node, ports in plan.output_types.items()
+        for port, kind in ports.items()
+    }
+    by_port: dict[str, list[str]] = {}
+    for ref in types:
+        by_port.setdefault(ref.rsplit(".", 1)[1], []).append(ref)
+    types.update(
+        (f"$inputs.{name}", kind)
+        for name, kind in plan.input_types.items()
+        if isinstance(kind, str)
+    )
+    bindings: dict[str, ArtifactBinding] = {}
+    for key, source in sources.items():
+        ref = plan.configuration.targets.get(key)
+        if ref is None:
+            ports = by_port.get(key, [])
+            if len(ports) > 1:
+                raise ValueError(
+                    f"ambiguous artifact binding {key!r}; use nodes.NODE.PORT"
+                )
+            ref = ports[0] if ports else "$" + key.removeprefix("$")
+        if ref not in types:
+            raise ValueError(f"unknown artifact binding: {key}")
+        if ref in bindings:
+            raise ValueError(f"duplicate artifact binding: {ref}")
+        bindings[ref] = ArtifactBinding.model_validate(
+            {
+                "source": str(source) if isinstance(source, Path) else source,
+                "artifact_type": types[ref],
+            }
+        )
+    return bindings
 
 
 def prepare_pipeline(
@@ -18,18 +64,34 @@ def prepare_pipeline(
     deployment: CloudDeployment,
     *,
     targets: Sequence[str] | None = None,
+    artifact_bindings: Mapping[str, ArtifactSource] | None = None,
     force: bool | Sequence[str] = False,
     overrides: SchedulingOptions | Mapping[str, object] | None = None,
 ) -> InvocationPlan:
-    if isinstance(graph, (str, Path)):
-        import yaml
-        from provium_pipeline.documents import UniqueLoader
-
-        with Path(graph).open(encoding="utf-8") as stream:
-            graph = yaml.load(stream, Loader=UniqueLoader)
-    graph = PipelineGraph.model_validate(graph)
+    graph = PipelineGraph.load(graph)
     plan = build_plan(graph.pipeline())
+    bindings = _artifact_bindings(plan, artifact_bindings) if artifact_bindings else {}
     plan = select_targets(plan, list(graph.targets if targets is None else targets))
+    order = plan.order
+    inputs = plan.configuration.inputs
+    if bindings:
+        # Traverse in reverse topological order so all consumers have contributed
+        # their requirements before deciding whether a producer is needed.
+        needed = set(plan.configuration.outputs.values())
+        nodes: set[str] = set()
+        for name in reversed(order):
+            outputs = (f"$nodes.{name}.{port}" for port in plan.output_types[name])
+            if any(ref in needed and ref not in bindings for ref in outputs):
+                nodes.add(name)
+                node = plan.configuration.nodes[name]
+                for value in (*node.inputs.values(), *node.setup_inputs.values()):
+                    needed.update(refs(value))
+        order = [name for name in order if name in nodes]
+        ordinary = needed - bindings.keys()
+        inputs = {
+            name: kind for name, kind in inputs.items() if f"$inputs.{name}" in ordinary
+        }
+        bindings = {ref: binding for ref, binding in bindings.items() if ref in needed}
     selectors = list(force) if not isinstance(force, bool) else []
     available = {
         selector
@@ -43,17 +105,17 @@ def prepare_pipeline(
     if set(selectors) - available:
         raise ValueError("unknown or unmatched force selector")
     tasks: dict[str, TaskPlan] = {}
-    for name in plan.order:
+    for name in order:
         node = plan.configuration.nodes[name]
         contract = plan.procedures[name].resolve_contract()
-        bindings = {
+        task_inputs = {
             "inputs": dict(node.inputs),
             "setup_inputs": dict(node.setup_inputs),
         }
         value_types: dict[str, str] = {}
-        for scope in bindings:
+        for scope in task_inputs:
             for field in getattr(contract.metadata, scope):
-                bindings[scope].setdefault(field.name, None)
+                task_inputs[scope].setdefault(field.name, None)
                 if field.value_type is not None:
                     value_types[f"{scope}.{field.name}"] = field.value_type
         task_selectors = {
@@ -65,8 +127,8 @@ def prepare_pipeline(
             procedure=node.procedure,
             record=plan.records[name].to_dict(),
             configuration=plan.configurations[name],
-            inputs=cast(dict[str, str | None], bindings["inputs"]),
-            setup_inputs=cast(dict[str, str | None], bindings["setup_inputs"]),
+            inputs=cast(dict[str, str | None], task_inputs["inputs"]),
+            setup_inputs=cast(dict[str, str | None], task_inputs["setup_inputs"]),
             value_types=value_types,
             output_types=plan.output_types[name],
             settings=deployment.resolve(
@@ -74,13 +136,18 @@ def prepare_pipeline(
             ),
             force=force is True or bool(task_selectors.intersection(selectors)),
         )
-    projected = plan.configuration.model_dump(exclude={"name", "outputs"})
     return InvocationPlan(
-        graph=PipelineGraph.model_validate(
-            {**projected, "targets": plan.configuration.outputs}
+        graph=PipelineGraph(
+            inputs=inputs,
+            nodes={name: plan.configuration.nodes[name] for name in order},
+            targets=plan.configuration.outputs,
         ),
         tasks=tasks,
         targets=plan.configuration.outputs,
+        artifact_bindings=bindings,
+        pruned_inputs=sorted(graph.inputs.keys() - inputs.keys())
+        if artifact_bindings
+        else [],
     )
 
 

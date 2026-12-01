@@ -1,8 +1,9 @@
 # Provium Cloud
 
 `provium-cloud` schedules procedure and unnamed pipeline invocations on AWS Batch.
-It provides a Python client and native `provium cloud aws` commands, durable run
-history and progress, shared computation deduplication, forced execution, and
+It provides a persistent REST controller, Python client, and native `provium cloud` commands, durable run
+history and progress, per-run artifact bindings, shared computation deduplication,
+forced execution, and
 pluggable state/artifact backends. It depends on `provium-pipeline` and has no
 `provium-dispatch` dependency.
 
@@ -27,18 +28,22 @@ python -m pip install -e ./packages/provium \
   -e './packages/provium-cloud[aws,postgres]'
 ```
 
-Install your procedure/artifact packages in both the submitting environment and
-worker image. For an existing configured deployment:
+Install your procedure packages on the controller and worker image. Start the
+controller for your deployment:
 
 ```bash
-provium cloud aws plan -d deployment.yaml -f pipeline.yaml
-provium cloud aws enqueue -d deployment.yaml -f pipeline.yaml \
-  --input document=document.pa
-# Run in a separate process with access to the same backends:
-provium cloud aws controller -d deployment.yaml
+provium cloud controller -d deployment.yaml
 ```
 
-Enqueueing records work; a running controller schedules it. PostgreSQL coordinates
+In another terminal, submit to the default local controller or set
+`PROVIUM_CLOUD_URL` to your controller's endpoint:
+
+```bash
+provium cloud plan -f pipeline.yaml
+provium cloud enqueue -f pipeline.yaml --input document=document.pa
+```
+
+The controller records and schedules the work. PostgreSQL coordinates
 distributed execution and S3 stores artifact bodies. SQLite and local files are
 also supplied for local use. The package exports `CloudClient`, deployment models,
 `load_deployment`, and `__version__`.

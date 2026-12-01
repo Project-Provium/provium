@@ -12,19 +12,18 @@ Import `CloudClient`, `CloudDeployment`, `BackendConfiguration`, `JobSettings`,
 
 ## Client and runs
 
-`CloudClient(deployment, *, artifacts=None, state=None, executor=None)` opens the
-configured backends unless instances are injected. Use it as a context manager;
-it closes its owned artifact backend, while an injected backend remains the caller's
-responsibility. State backends open/close their connections within transactions.
+`CloudClient(url=None, *, token=None)` connects to a running controller. Use it
+as a context manager to close pooled HTTP connections. The endpoint defaults to
+`http://127.0.0.1:8765`. Configure `cloud.controller_url` in Provium TOML or set
+`PROVIUM_CLOUD_URL`. Pass a token explicitly or set `PROVIUM_CLOUD_TOKEN`.
 
 | Method | Purpose |
 | --- | --- |
-| `from_file(path)` | Load a deployment and open its backends. |
-| `enqueue_pipeline(graph, inputs, *, request_id, targets, force, overrides)` | Admit an unnamed graph from a mapping, `PipelineGraph`, or file path. Optional arguments have defaults. |
+| `enqueue_pipeline(graph, inputs, *, request_id, targets, artifact_bindings, force, overrides)` | Admit an unnamed graph from a mapping, `PipelineGraph`, or file path. Optional arguments have defaults. |
 | `enqueue_procedure(procedure, inputs, *, request_id, configuration, tags, force, overrides)` | Admit a standalone procedure; optional arguments have defaults. |
-| `enqueue(plan, inputs, *, request_id=None)` | Admit an already prepared `InvocationPlan`. |
+| `plan(invocation)` / `submit(invocation)` | Preview or submit an `Invocation` with server-side validation and routing. |
 | `get_run(identity)` | Refresh and return durable run state. |
-| `list_runs(*, statuses=None, input_set_id=None, cursor=None, limit=100)` | Return `RunPage(items, next_cursor)`; limit must be 1–999. |
+| `list_runs(*, statuses=None, input_set_id=None, cursor=None, limit=100)` | Return `RunHistory(items, next_cursor)`; limit must be 1–999. |
 | `cancel(identity)` / `retry(identity)` | Cancel demand or retry unfinished tasks of a failed/canceled run. |
 | `attempts(identity, node)` | Return the task's shared computation history, or `None` before admission. |
 | `wait(identity, *, timeout=None, interval=2)` | Poll until terminal; raise `TimeoutError` on a wait deadline. Does not schedule work. |
@@ -32,19 +31,21 @@ responsibility. State backends open/close their connections within transactions.
 | `fetch(identity, output, destination, *, overwrite=False)` | Publish an available run output to a destination. |
 
 `wait` returns a terminal run even if it failed or was canceled. Call
-`Run.raise_for_failure()` to require success. Run status values are `queued`,
+`RunInfo.raise_for_failure()` to require success. Run status values are `queued`,
 `running`, `succeeded`, `failed`, and `canceled`. Task status values are `waiting`,
 `queued`, `running`, `completed`, `failed`, `blocked`, and `canceled`.
 
-`Run.progress` computes counts from tasks, including `total` and completed `reused`
+`RunInfo.progress` computes counts from tasks, including `total` and completed `reused`
 tasks. It is added to native CLI run JSON, but is not a serialized model field.
-`input_set_id` hashes logical input bindings/identities; it is not a pipeline ID.
+`input_set_id` hashes the effective ordinary input bindings. `RunInfo.artifact_bindings`
+maps canonical graph references to durable artifact records. Consumers and direct
+targets use these records across controller restarts and retries.
 
 ::: provium_cloud.client.CloudClient
 
-::: provium_cloud.state.models.Run
+::: provium_cloud.state.models.RunInfo
 
-::: provium_cloud.state.models.RunPage
+::: provium_cloud.state.models.RunHistory
 
 ::: provium_cloud.state.models.Task
 
@@ -62,7 +63,12 @@ mapping keys, and validates its schema without connecting to services.
 
 `prepare_pipeline` resolves a graph and selected targets into a serializable
 `InvocationPlan`. `prepare_procedure` produces a single task named `procedure`.
-These functions discover installed contracts but do not open state/artifact backends.
+For a pipeline, `artifact_bindings` accepts finalized artifact paths (including S3),
+pipeline `Artifact` objects, cloud artifact records, or `cache:COMPUTATION_KEY/PORT`
+strings. The existing `overrides` parameter configures scheduling. Planning
+validates graph references and records the expected types and sources. Enqueue
+resolves the sources against the deployment backends and validates their
+fingerprints. The controller rebuilds the plan at admission.
 A task plan contains the procedure record/configuration, input/setup bindings,
 expected output types, resolved job settings, and its force decision.
 
@@ -88,6 +94,8 @@ expected output types, resolved job settings, and its force decision.
 
 ::: provium_cloud.invocations.planning.prepare_procedure
 
+For a CLI and Python example, see the [cloud artifact binding guide](../guides/cloud.md#supply-a-ground-truth-artifact).
+
 ## Execution
 
 `Controller.tick()` advances runnable DAG nodes, reuses verified outputs, and
@@ -105,7 +113,7 @@ execution returns `True`. Exceptions can record a failed generation and propagat
 `BatchExecutor` sets Batch retry attempts to one and reconciles ambiguous submissions
 by attempt-derived job name. It accepts injected SDK clients for tests. There is
 currently no provider entry-point registry; pass an `Executor` instance to the
-client or controller for custom compute behavior. Deployment validation still
+internal scheduler for custom compute behavior. Deployment validation still
 requires `provider: aws`.
 
 ::: provium_cloud.execution.controller.Controller
@@ -129,6 +137,21 @@ State holds runs, request-id mappings, computation generations, leases, and comm
 output references. It is partitioned by the artifact backend's namespace. SQLite
 uses serialized write transactions; PostgreSQL uses an advisory transaction lock
 per namespace and database time for lease decisions.
+
+Both built-in backends apply forward-only Python migrations when they open the
+database. The first migration creates the original table and indexes if needed,
+so existing unversioned databases enter the same version history as new ones.
+The `provium_cloud_migrations` table records applied versions across all artifact
+namespaces. The database serializes concurrent startup checks. All pending steps
+and their version records commit in one transaction. If a step fails, startup
+stops and the database rolls back. The next open retries the pending steps.
+
+To add a migration, append a Python function to `MIGRATIONS` in
+`provium_cloud.state.backends.migrations`. Its position is its permanent version.
+The function receives the open database connection and the backend name
+(`sqlite` or `postgres`). It can execute SQL and transform rows in Python.
+Use `execute` for each SQL statement so the runner controls the transaction.
+Keep external side effects out of migration functions. Custom backends manage their own migrations.
 
 Custom state backends must implement serializable, atomic transactions, including
 absent-key reads and request-id uniqueness. Roll back on exceptions. Keep artifact
@@ -179,19 +202,48 @@ artifact-blob backend or cloud artifact garbage collector.
 
 ::: provium_cloud.artifacts.interface.ArtifactBackend
 
+## REST API
+
+The running controller publishes its OpenAPI schema at `/openapi.json`. All
+management endpoints use the `/v1` prefix. Send `Authorization: Bearer TOKEN`
+when authentication is configured.
+
+| Method and path | Result |
+| --- | --- |
+| `GET /v1/health` | Service status and configured provider |
+| `POST /v1/plans` | Resolved task graph, scheduling settings and effective bindings |
+| `POST /v1/runs` | Admit an invocation and return its run record (201) |
+| `GET /v1/runs` | Run page filtered by repeated `status`, `input_set_id`, `cursor`, and `limit` |
+| `GET /v1/runs/{id}` | Current run, tasks and results |
+| `POST /v1/runs/{id}/cancel` or `/retry` | Updated run |
+| `GET /v1/runs/{id}/tasks/{node}/attempts` | Shared computation generations |
+| `GET /v1/computations/{key}/outputs` | Verified output references |
+| `GET /v1/runs/{id}/outputs/{name}` | Verified artifact bytes |
+| `GET /v1/jobs/{job_id}/logs` | Log page with optional `cursor` and `limit` |
+
+Send a JSON object containing either `graph` or `procedure`. Admission accepts
+`inputs`, `artifact_bindings`, and an optional `request_id` for safe retries.
+For example, `{"procedure":"example.Process","inputs":{"source":"s3://bucket/source.pa"}}`
+refers to an artifact readable by the controller. For local files, use
+`multipart/form-data` with an `invocation` text field containing the same JSON.
+Replace each local artifact path with a part name such as `upload:0`, and send
+the file bytes in the part with that name. The CLI and Python client do this
+automatically. Poll the run endpoint for progress. Completed runs and request
+IDs survive a daemon restart against the same backends.
+
 ## CLI reference
 
-All commands below are under `provium cloud aws`. Ordinary management commands
-require `--deployment/-d FILE`; `worker` can instead read
-`PROVIUM_CLOUD_DEPLOYMENT` from its environment. Use each command's `--help` for
-argument combinations.
+Run management commands under `provium cloud`. Select a controller with
+`--controller-url URL` or the configured default. Operators supply deployment
+configuration to `controller` and `validate`. A worker reads its deployment
+from `PROVIUM_CLOUD_DEPLOYMENT` or `-d FILE`.
 
 | Command | Main arguments / result |
 | --- | --- |
 | `validate` | `-d FILE`; validates the deployment schema locally. |
-| `plan` | `-f GRAPH` or `--procedure ID`; outputs the resolved plan. |
-| `enqueue` | Same selection, repeatable `--input NAME=VALUE`, optional `--request-id`; returns a run. |
-| `controller` | `--once`, `--interval`; schedules and reconciles work. |
+| `plan` | `-f GRAPH` or `--procedure ID`. For a pipeline, repeat `--override REF=SOURCE` to preview the reduced plan. |
+| `enqueue` | Same selection and artifact bindings as `plan`, with repeatable `--input NAME=VALUE` and optional `--request-id`. Returns the durable run record. |
+| `controller` | `-d FILE`, `--host`, `--port`, `--interval`. Serves REST and reconciles work. |
 | `worker` | `--computation`, `--generation`, `--attempt`; internal Batch execution entry point. |
 | `list` | Repeatable `--status`, `--input-set-id`, `--cursor`, `--limit`; returns a run page. |
 | `status` | `RUN_ID`; returns a refreshed run with progress. |
@@ -206,7 +258,7 @@ Planning/admission support direct `--job-queue`, `--job-definition`, and `--time
 overrides. `--force` applies to all selected tasks; repeatable `--force-selector`
 applies to pipeline selectors. Pipeline `--target` is repeatable. Standalone
 procedures accept `--parameter` and `--tag` instead of pipeline target/force selectors.
-Management/planning commands accept `--deployment-set` and `--region`; the minimal
+The controller and worker accept `--deployment-set` and `--region`. The
 `validate` command only accepts its deployment file. Commands returning results emit
 JSON with exit code 0; the controller logs its activity instead. Run failure through
 `wait` returns 1; handled command errors

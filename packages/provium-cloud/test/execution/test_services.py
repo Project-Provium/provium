@@ -8,9 +8,9 @@ from cloud_fixtures import LocalBatch, finish, graph
 from testcontainers.community.localstack import LocalStackContainer
 from testcontainers.community.postgres import PostgresContainer
 
-from provium_cloud import CloudClient
 from provium_cloud.deployment import CloudDeployment
 from provium_cloud.execution.controller import Controller
+from provium_cloud.runtime import CloudRuntime
 
 
 @pytest.mark.integration
@@ -50,7 +50,7 @@ def test_s3_and_postgres_pipeline(tmp_path, document, monkeypatch):
             }
         )
         executor = LocalBatch()
-        with CloudClient(deployment, executor=executor) as client:
+        with CloudRuntime(deployment, executor=executor) as client:
             controller = Controller(client)
             run = client.enqueue_pipeline(graph(), {"document": str(document)})
             result = finish(client, controller, executor, run)
@@ -59,6 +59,17 @@ def test_s3_and_postgres_pipeline(tmp_path, document, monkeypatch):
             assert (tmp_path / "result.pa").exists()
             again = client.enqueue_pipeline(graph(), {"document": str(document)})
             assert finish(client, controller, executor, again).status == "succeeded"
+            assert executor.submissions == 2
+            # Resolve a producer by reference from durable cloud state.
+            tokens_key = result.tasks["tokens"].computation
+            bound = client.enqueue_pipeline(
+                graph(),
+                {},
+                artifact_bindings={"destination": f"cache:{tokens_key}/destination"},
+            )
+            evaluated = finish(client, controller, executor, bound)
+            assert evaluated.outputs == result.outputs
+            assert set(evaluated.tasks) == {"count"} and evaluated.tasks["count"].reused
             assert executor.submissions == 2
             # Deleted S3 outputs are recomputed, not treated as a valid cache hit.
             from urllib.parse import urlparse

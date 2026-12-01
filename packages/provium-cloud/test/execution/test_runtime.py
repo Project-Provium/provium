@@ -1,10 +1,10 @@
 import pytest
 from cloud_fixtures import LocalBatch, finish, graph
 
-from provium_cloud import CloudClient
 from provium_cloud.deployment import CloudDeployment
 from provium_cloud.execution.controller import Controller
 from provium_cloud.execution.worker import execute_job
+from provium_cloud.runtime import CloudRuntime
 
 
 @pytest.fixture
@@ -25,7 +25,7 @@ def cloud(tmp_path):
         }
     )
     executor = LocalBatch()
-    with CloudClient(deployment, executor=executor) as client:
+    with CloudRuntime(deployment, executor=executor) as client:
         yield client, Controller(client, executor=executor), executor
 
 
@@ -118,7 +118,7 @@ def test_cancellation_preserves_shared_jobs_and_supersedes_pending(cloud, docume
     assert result.status == "succeeded"
     assert client.get_run(second.id).status == "succeeded"
     assert client.get_run(first.id).status == "canceled"
-    assert client.wait(first.id).status == "canceled"
+    assert client.get_run(first.id).status == "canceled"
 
 
 def test_missing_output_is_recomputed(cloud, document):
@@ -390,3 +390,196 @@ def test_controller_service_recovers_from_transient_errors(cloud, monkeypatch):
     monkeypatch.setattr(controller, "tick", tick)
     controller.serve(stop=stop, interval=0.01)
     assert len(calls) == 2
+
+
+def test_cloud_artifact_bindings_survive_restart_and_isolate_cache(
+    cloud, document, tmp_path
+):
+    from provium.cli import run as cli
+
+    client, controller, executor = cloud
+    pipeline = graph()
+    pipeline["targets"]["tokens"] = "$nodes.tokens.destination"
+    ordinary = finish(
+        client,
+        controller,
+        executor,
+        client.enqueue_pipeline(pipeline, {"document": str(document)}),
+    )
+    text = tmp_path / "truth.txt"
+    text.write_text("one\ntwo")
+    truth = tmp_path / "truth.pa"
+    assert (
+        cli(
+            [
+                "artifact",
+                "load",
+                "provium_text_pipeline_example.TokensV1",
+                str(text),
+                str(truth),
+            ]
+        )
+        == 0
+    )
+    options = {"artifact_bindings": {"tokens": truth}, "request_id": "evaluation"}
+    evaluation = client.enqueue_pipeline(pipeline, {"document": "unused.pa"}, **options)
+    assert set(evaluation.tasks) == {"count"}
+    assert not evaluation.inputs
+    assert client.enqueue_pipeline(pipeline, {}, **options).id == evaluation.id
+    truth.unlink()
+    with CloudRuntime(client.deployment) as resumed:
+        evaluated = finish(
+            resumed, Controller(resumed, executor=executor), executor, evaluation
+        )
+        assert evaluated.status == "succeeded", evaluated.error
+        pinned = evaluated.artifact_bindings["$nodes.tokens.destination"]
+        assert evaluated.outputs["tokens"] == pinned
+        assert (
+            evaluated.tasks["count"].computation != ordinary.tasks["count"].computation
+        )
+        repeated = finish(
+            resumed,
+            controller,
+            executor,
+            resumed.enqueue_pipeline(
+                pipeline, {}, artifact_bindings={"nodes.tokens.destination": pinned}
+            ),
+        )
+        assert repeated.tasks["count"].reused
+        assert repeated.input_set_id == evaluated.input_set_id
+        cache = f"cache:{ordinary.tasks['tokens'].computation}/destination"
+        with pytest.raises(ValueError, match="different parameters"):
+            resumed.enqueue_pipeline(
+                pipeline,
+                {},
+                artifact_bindings={"tokens": cache},
+                request_id="evaluation",
+            )
+        cached = finish(
+            resumed,
+            controller,
+            executor,
+            resumed.enqueue_pipeline(pipeline, {}, artifact_bindings={"tokens": cache}),
+        )
+        assert cached.tasks["count"].reused
+        assert cached.tasks["count"].computation == ordinary.tasks["count"].computation
+        assert cached.input_set_id == evaluated.input_set_id
+        again = finish(
+            resumed,
+            controller,
+            executor,
+            resumed.enqueue_pipeline(pipeline, {"document": str(document)}),
+        )
+        assert again.tasks["tokens"].reused and again.tasks["count"].reused
+        assert executor.submissions == 3
+
+
+def test_bound_declared_input_and_direct_target(cloud, document):
+    client, controller, executor = cloud
+    pipeline = graph()
+    pipeline["targets"]["original"] = "$inputs.document"
+    for target in ["original", "count"]:
+        run = client.enqueue_pipeline(
+            pipeline,
+            {},
+            targets=[target],
+            artifact_bindings={"inputs.document": document},
+        )
+        result = finish(client, controller, executor, run)
+        assert result.status == "succeeded"
+        if target == "original":
+            assert (
+                result.outputs[target] == result.artifact_bindings["$inputs.document"]
+            )
+            assert executor.submissions == 0
+
+
+def test_admission_rejects_invalid_sources(cloud, document):
+    client, _, _ = cloud
+    source = client.artifacts.inspect(str(document))
+    for value, error in [
+        (str(document), "incompatible"),
+        ("cache:invalid", "cache:"),
+        ("cache:" + "a" * 64 + "/destination", "cached output"),
+        ({**source, "identity": "changed"}, "changed"),
+    ]:
+        with pytest.raises(ValueError, match=error):
+            client.enqueue_pipeline(
+                graph(), {}, artifact_bindings={"destination": value}
+            )
+    assert not client.list_runs().items
+
+
+def test_python_pipeline_artifact_can_be_pinned(cloud, document, tmp_path):
+    from provium_pipeline.store import ArtifactStore
+
+    client, _, _ = cloud
+    pipeline = graph()
+    pipeline["targets"]["source"] = "$inputs.document"
+    with ArtifactStore(str(tmp_path / "local-cache")) as local:
+        supplied = local.inspect(str(document))
+        run = client.enqueue_pipeline(
+            pipeline, {}, targets=["source"], artifact_bindings={"source": supplied}
+        )
+    document.unlink()
+    assert (
+        client.get_run(run.id).outputs["source"]["fingerprint"] == supplied.fingerprint
+    )
+
+
+def test_binding_wins_for_setup_while_sibling_output_still_runs(
+    cloud, document, test_catalog
+):
+    from provium_text_pipeline_example.artifact import DOCUMENT
+
+    client, controller, executor = cloud
+    pipeline = {
+        "inputs": {"doc": DOCUMENT.identifier},
+        "nodes": {
+            "producer": {
+                "procedure": "cloud.tests.Pair",
+                "inputs": {"source": "$inputs.doc"},
+                "setup_inputs": {"prefix": "$inputs.doc"},
+            },
+            "consumer": {
+                "procedure": "cloud.tests.Pair",
+                "inputs": {"source": "$nodes.producer.copied"},
+                "setup_inputs": {"prefix": "$nodes.producer.combined"},
+            },
+        },
+        "targets": {
+            "prefix": "$nodes.producer.combined",
+            "result": "$nodes.consumer.combined",
+        },
+    }
+    result = finish(
+        client,
+        controller,
+        executor,
+        client.enqueue_pipeline(
+            pipeline, {"doc": str(document)}, artifact_bindings={"prefix": document}
+        ),
+    )
+    assert result.status == "succeeded", result.error
+    assert result.progress["total"] == 2
+    assert (
+        result.outputs["prefix"]["fingerprint"]
+        != result.tasks["producer"].outputs["combined"]["fingerprint"]
+    )
+    generation = client.attempts(result.id, "consumer").generations[0]
+    assert generation.payload["setup_inputs"]["prefix"] == result.outputs["prefix"]
+    assert (
+        generation.payload["inputs"]["source"]
+        == result.tasks["producer"].outputs["copied"]
+    )
+
+
+def test_low_level_run_creation_rejects_unresolved_binding(cloud, document):
+    from provium_cloud.invocations.planning import prepare_pipeline
+
+    client, _, _ = cloud
+    plan = prepare_pipeline(
+        graph(), client.deployment, artifact_bindings={"inputs.document": document}
+    )
+    with pytest.raises(ValueError, match="unresolved artifact bindings"):
+        client.runs.create(plan, {}, client.deployment)
