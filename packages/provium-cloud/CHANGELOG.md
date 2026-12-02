@@ -1,5 +1,13 @@
 # Changelog
 
+## [1.1.0](https://github.com/Project-Provium/provium/compare/provium-cloud-v1.0.0...provium-cloud-v1.1.0) (2026-12-02)
+
+
+### Features
+
+* **cloud:** add a local process executor for pipeline jobs ([89ffdfe](https://github.com/Project-Provium/provium/commit/89ffdfef4a72e41d9e436394c405ef228ca5d67c))
+* **cloud:** add a local process executor for pipeline jobs ([5e03b1b](https://github.com/Project-Provium/provium/commit/5e03b1b13d4813d3491a825b41c4f8f560d3bf2b))
+
 ## [1.0.0](https://github.com/Project-Provium/provium/compare/provium-cloud-v0.1.0...provium-cloud-v1.0.0) (2026-12-01)
 
 
