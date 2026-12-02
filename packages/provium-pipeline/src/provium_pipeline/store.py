@@ -148,6 +148,8 @@ class ArtifactStore:
             return local_path(location)
         if not parsed.netloc or not parsed.path.strip("/"):
             raise ValueError("invalid S3 artifact location")
+        from botocore.exceptions import ClientError
+
         client = self.client
         if client is None:
             import boto3
@@ -157,8 +159,16 @@ class ArtifactStore:
         path = Path(self._downloads.name) / f"download-{uuid4().hex}.pa"
         try:
             client.download_file(parsed.netloc, parsed.path.lstrip("/"), str(path))
-        except BaseException:
+        except BaseException as error:
             path.unlink(missing_ok=True)
+            if isinstance(error, ClientError) and error.response.get("Error", {}).get(
+                "Code"
+            ) in (
+                "404",
+                "NoSuchKey",
+                "NoSuchBucket",
+            ):
+                raise FileNotFoundError(f"Artifact not found: {location}") from error
             raise
         return path
 

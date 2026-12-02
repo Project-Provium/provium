@@ -340,3 +340,31 @@ def test_fetch_does_not_publish_a_redirect_response(tmp_path):
         with pytest.raises(ValueError, match="302"):
             client.fetch("run", "result", str(destination))
         assert not destination.exists()
+
+
+@pytest.mark.parametrize("code", ["404", "NoSuchBucket", "NoSuchKey"])
+def test_missing_s3_input_reports_its_location_without_admitting_a_run(
+    tmp_path, monkeypatch, code
+):
+    from unittest.mock import Mock
+
+    from botocore.exceptions import ClientError
+    from fastapi.testclient import TestClient
+
+    from provium_cloud.server import create_app
+
+    sdk = Mock()
+    sdk.download_file.side_effect = ClientError({"Error": {"Code": code}}, "HeadObject")
+    monkeypatch.setattr("boto3.client", lambda service: sdk)
+    location = "s3://inputs/missing.pa"
+    with TestClient(
+        create_app(deployment(tmp_path)),
+        base_url="http://localhost",
+        raise_server_exceptions=False,
+    ) as http:
+        response = http.post(
+            "/v1/runs", json={"graph": graph(), "inputs": {"document": location}}
+        )
+        assert response.status_code == 404, response.text
+        assert location in response.json()["detail"]
+        assert http.get("/v1/runs").json()["items"] == []
