@@ -12,6 +12,7 @@ from tempfile import TemporaryDirectory
 from time import monotonic, sleep
 from typing import TYPE_CHECKING, Any, BinaryIO, Self, cast
 from urllib.parse import quote
+from uuid import UUID
 
 from provium_cloud.deployment import SchedulingOptions
 from provium_cloud.invocations.models import (
@@ -82,7 +83,7 @@ class CloudClient:
             self._request(
                 "POST",
                 "/v1/plans",
-                json=submission.model_dump(mode="json", exclude={"inputs"}),
+                json=submission.model_dump(mode="json", exclude={"inputs", "run_id"}),
             )
         )
 
@@ -122,8 +123,10 @@ class CloudClient:
                 return {**src.model_dump(), "location": location}
 
             payload = submission.model_dump(
-                mode="json", exclude={"inputs", "artifact_bindings"}
+                mode="json", exclude={"inputs", "artifact_bindings", "run_id"}
             )
+            if submission.run_id is not None:
+                payload["run_id"] = str(submission.run_id)
             inputs = {}
             for name, kind in plan.graph.inputs.items():
                 value = submission.inputs.get(name)
@@ -154,6 +157,7 @@ class CloudClient:
         inputs: dict[str, Any],
         *,
         request_id: str | None = None,
+        run_id: UUID | str | None = None,
         targets: Sequence[str] | None = None,
         artifact_bindings: Mapping[str, ArtifactSource] | None = None,
         force: bool | Sequence[str] = False,
@@ -170,6 +174,7 @@ class CloudClient:
                     "inputs": inputs,
                     "artifact_bindings": sources,
                     "request_id": request_id,
+                    "run_id": run_id,
                     "targets": targets,
                     "force": force,
                     "overrides": overrides,
@@ -183,6 +188,7 @@ class CloudClient:
         inputs: dict[str, Any],
         *,
         request_id: str | None = None,
+        run_id: UUID | str | None = None,
         configuration: Mapping[str, Any] | None = None,
         tags: Sequence[str] = (),
         force: bool = False,
@@ -194,6 +200,7 @@ class CloudClient:
                     "procedure": procedure,
                     "inputs": inputs,
                     "request_id": request_id,
+                    "run_id": run_id,
                     "configuration": configuration or {},
                     "tags": tags,
                     "force": force,

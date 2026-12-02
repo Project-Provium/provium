@@ -30,11 +30,14 @@ def test_invalid_controller_interval(tmp_path):
 def test_http_client_transfers_local_inputs_and_outputs(
     tmp_path, document, monkeypatch
 ):
+    from uuid import uuid4
+
     from fastapi.testclient import TestClient
 
     from provium_cloud import CloudClient
     from provium_cloud.server import create_app
 
+    uid = uuid4()
     spec = graph()
     spec["targets"]["original"] = "$inputs.document"
     with TestClient(
@@ -43,8 +46,31 @@ def test_http_client_transfers_local_inputs_and_outputs(
         with CloudClient("http://localhost") as client:
             monkeypatch.setattr(client, "_http", http)
             job = client.enqueue_pipeline(
-                spec, {}, targets=["original"], artifact_bindings={"original": document}
+                spec,
+                {},
+                run_id=uid,
+                targets=["original"],
+                artifact_bindings={"original": document},
             )
+            assert job.id == str(uid)
+            assert (
+                client.enqueue_pipeline(
+                    spec,
+                    {},
+                    run_id=uid,
+                    targets=["original"],
+                    artifact_bindings={"original": document},
+                ).id
+                == job.id
+            )
+            assert (
+                http.post(
+                    "/v1/runs", json={"graph": spec, "run_id": "invalid"}
+                ).status_code
+                == 422
+            )
+            with pytest.raises(ValueError, match="controller returned 409"):
+                client.enqueue_pipeline(spec, {"document": document}, run_id=uid)
             document.unlink()
             result = client.wait(job.id, timeout=2)
             assert result.status == "succeeded" and result.progress["total"] == 0
@@ -340,3 +366,31 @@ def test_fetch_does_not_publish_a_redirect_response(tmp_path):
         with pytest.raises(ValueError, match="302"):
             client.fetch("run", "result", str(destination))
         assert not destination.exists()
+
+
+@pytest.mark.parametrize("code", ["404", "NoSuchBucket", "NoSuchKey"])
+def test_missing_s3_input_reports_its_location_without_admitting_a_run(
+    tmp_path, monkeypatch, code
+):
+    from unittest.mock import Mock
+
+    from botocore.exceptions import ClientError
+    from fastapi.testclient import TestClient
+
+    from provium_cloud.server import create_app
+
+    sdk = Mock()
+    sdk.download_file.side_effect = ClientError({"Error": {"Code": code}}, "HeadObject")
+    monkeypatch.setattr("boto3.client", lambda service: sdk)
+    location = "s3://inputs/missing.pa"
+    with TestClient(
+        create_app(deployment(tmp_path)),
+        base_url="http://localhost",
+        raise_server_exceptions=False,
+    ) as http:
+        response = http.post(
+            "/v1/runs", json={"graph": graph(), "inputs": {"document": location}}
+        )
+        assert response.status_code == 404, response.text
+        assert location in response.json()["detail"]
+        assert http.get("/v1/runs").json()["items"] == []

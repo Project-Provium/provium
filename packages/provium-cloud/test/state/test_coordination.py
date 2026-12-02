@@ -1,6 +1,7 @@
 """Race-safe sharing, force generations, and fenced publication."""
 
 from concurrent.futures import ThreadPoolExecutor
+from uuid import uuid4
 
 import pytest
 
@@ -8,7 +9,7 @@ from provium_cloud.deployment import BackendConfiguration, CloudDeployment, JobS
 from provium_cloud.invocations.models import InvocationPlan, PipelineGraph, TaskPlan
 
 
-def create_run(runs, *, force=False, request_id=None):
+def create_run(runs, *, force=False, request_id=None, run_id=None):
     settings = JobSettings(job_queue="cpu", job_definition="worker:1")
     task = TaskPlan(
         procedure="example",
@@ -31,7 +32,7 @@ def create_run(runs, *, force=False, request_id=None):
         state=BackendConfiguration(backend="custom"),
         artifacts=BackendConfiguration(backend="custom"),
     )
-    return runs.create(plan, {}, deployment, request_id=request_id)
+    return runs.create(plan, {}, deployment, request_id=request_id, run_id=run_id)
 
 
 def admit(coordinator, run):
@@ -214,3 +215,27 @@ def test_run_validation_and_terminal_operations(stores):
     succeeded = runs.refresh(run.id)
     succeeded.raise_for_failure()
     assert runs.cancel(run.id).status == "succeeded"
+
+
+def test_reserved_uuid_is_atomic_and_cannot_be_repurposed(stores):
+    runs, _ = stores
+    uid = uuid4()
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        ids = list(pool.map(lambda _: create_run(runs, run_id=uid).id, range(8)))
+    assert ids == [str(uid)] * 8
+    assert create_run(runs, run_id=uid).id == str(uid)
+    runs.cancel(str(uid))
+    assert (
+        create_run(runs, run_id=str(uid).upper(), request_id="retry").status
+        == "canceled"
+    )
+    assert create_run(runs, request_id="retry").id == str(uid)
+    with pytest.raises(ValueError, match="run ID"):
+        create_run(runs, run_id=uid, force=True)
+    with pytest.raises(ValueError, match="run ID"):
+        create_run(runs, run_id=uuid4(), request_id="retry")
+    with pytest.raises(ValueError, match="run ID"):
+        create_run(runs, run_id=uid, request_id="retry", force=True)
+    with pytest.raises(ValueError):
+        create_run(runs, run_id="not-a-uuid")
+    assert [run.id for run in runs.list().items] == [str(uid)]

@@ -29,6 +29,7 @@ from provium_cloud.invocations.models import InvocationPlan, PinnedArtifact
 from provium_cloud.invocations.request import Invocation
 from provium_cloud.runtime import CloudRuntime
 from provium_cloud.state.models import Computation, Run, RunHistory, RunInfo
+from provium_cloud.state.runs import RunIDConflict
 
 
 def _admit(
@@ -74,7 +75,9 @@ def _admit(
                 )
             else:
                 binding.source = source(binding.source, binding=True)
-        return runtime.enqueue(plan, inputs, request_id=submission.request_id)
+        return runtime.enqueue(
+            plan, inputs, request_id=submission.request_id, run_id=submission.run_id
+        )
 
 
 def create_app(
@@ -133,6 +136,10 @@ def create_app(
         # Downloads live until this request finishes streaming its response.
         with CloudRuntime(deployment, state=runtime(request).state) as service:
             yield service
+
+    @app.exception_handler(RunIDConflict)
+    async def conflict(request: Request, error: RunIDConflict) -> JSONResponse:
+        return JSONResponse({"detail": str(error)}, status_code=409)
 
     @app.exception_handler(ValueError)
     async def invalid(request: Request, error: ValueError) -> JSONResponse:

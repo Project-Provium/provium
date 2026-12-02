@@ -117,3 +117,18 @@ def test_remote_verification_releases_downloads_in_long_running_controller(
             {"output": reference}, {"output": reference["fingerprint"]["provenance"]}
         )
         assert not list(tmp_path.glob("provium-downloads-*/download-*.pa"))
+
+
+def test_cache_verification_handles_older_pipeline_s3_errors(tmp_path, monkeypatch):
+    from botocore.exceptions import ClientError
+
+    def missing(*args):
+        raise ClientError({"Error": {"Code": "404"}}, "HeadObject")
+
+    with open_artifacts(
+        BackendConfiguration(backend="file", options={"location": str(tmp_path)})
+    ) as backend:
+        # provium-pipeline 2.4.0 exposes the SDK error directly.
+        monkeypatch.setattr("provium_pipeline.store.ArtifactStore.verify", missing)
+        with pytest.raises(FileNotFoundError):
+            backend.verify({}, {})

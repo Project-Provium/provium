@@ -1,7 +1,7 @@
 """Invocation history and task progress, independent of execution providers."""
 
 from typing import Any, cast
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 from provium.semantic import canonical_hash
 
@@ -12,6 +12,10 @@ from provium_cloud.state.interface import StateBackend, StateTransaction
 from provium_cloud.state.models import Run, RunPage, Task
 
 ACTIVE_RUNS = ["queued", "running"]
+
+
+class RunIDConflict(ValueError):
+    """The supplied identity already belongs to another submission."""
 
 
 def require_run(tx: StateTransaction, identity: str) -> Run:
@@ -38,8 +42,10 @@ class RunStore:
         deployment: CloudDeployment,
         *,
         request_id: str | None = None,
+        run_id: UUID | str | None = None,
         artifact_bindings: dict[str, ArtifactReference] | None = None,
     ) -> Run:
+        requested = str(UUID(str(run_id))) if run_id is not None else None
         identity = {name: input_identity(value) for name, value in inputs.items()}
         bindings = artifact_bindings or {}
         if bindings.keys() != plan.artifact_bindings.keys():
@@ -65,13 +71,28 @@ class RunStore:
                     raise ValueError("request ID cannot be blank")
                 previous = tx.request(request_id)
                 if previous is not None:
+                    if requested is not None and previous != (requested, digest):
+                        raise RunIDConflict(
+                            "request ID conflicts with the run ID or parameters"
+                        )
                     if previous[1] != digest:
                         raise ValueError(
                             "request ID already used with different parameters"
                         )
                     return require_run(tx, previous[0])
+            if requested is not None:
+                existing = tx.get_run(requested)
+                if existing is not None:
+                    if existing.submission_digest != digest:
+                        raise RunIDConflict(
+                            "run ID already used with different parameters"
+                        )
+                    if request_id is not None:
+                        tx.save_request(request_id, requested, digest)
+                    return existing
             run = Run(
-                id=f"run_{int(tx.now * 1_000_000):020d}_{uuid4().hex}",
+                submission_digest=digest if requested is not None else None,
+                id=requested or f"run_{int(tx.now * 1_000_000):020d}_{uuid4().hex}",
                 input_set_id=canonical_hash(identity),
                 inputs=inputs,
                 artifact_bindings=bindings,

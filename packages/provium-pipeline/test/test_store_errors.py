@@ -105,3 +105,34 @@ def test_access_denied_is_not_a_cache_miss(tmp_path, monkeypatch):
     with ArtifactStore("s3://bucket", scratch=tmp_path) as store:
         with pytest.raises(ClientError):
             store.manifest("a" * 64)
+
+
+@pytest.mark.parametrize("response", [{}, {"Error": {"Code": "AccessDenied"}}])
+def test_other_s3_download_errors_keep_their_cause(tmp_path, monkeypatch, response):
+    client = Mock()
+    failure = ClientError(response, "HeadObject")
+    client.download_file.side_effect = failure
+    monkeypatch.setattr("boto3.client", lambda service: client)
+    with ArtifactStore(str(tmp_path)) as store, pytest.raises(ClientError) as error:
+        store.fetch("s3://bucket/private.pa")
+    assert error.value is failure
+
+
+def test_missing_s3_download_removes_partial_file(tmp_path, monkeypatch):
+    client = Mock()
+    failure = ClientError({"Error": {"Code": "404"}}, "HeadObject")
+    partials = []
+
+    def download(bucket, key, filename):
+        partial = Path(filename)
+        partial.write_bytes(b"partial")
+        partials.append(partial)
+        raise failure
+
+    client.download_file.side_effect = download
+    monkeypatch.setattr("boto3.client", lambda service: client)
+    with ArtifactStore(str(tmp_path)) as store:
+        with pytest.raises(FileNotFoundError, match="s3://bucket/missing.pa") as error:
+            store.fetch("s3://bucket/missing.pa")
+        assert error.value.__cause__ is failure
+        assert len(partials) == 1 and not partials[0].exists()

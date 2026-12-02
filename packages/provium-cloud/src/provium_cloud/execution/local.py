@@ -6,6 +6,7 @@ import re
 import subprocess
 import sys
 from pathlib import Path
+from tempfile import NamedTemporaryFile
 from threading import Thread
 from typing import IO, Any
 
@@ -27,6 +28,17 @@ class LocalExecutor:
             raise ValueError("local worker count must be positive")
         self.directory = directory.resolve()
         self.directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+        # Job ownership relies on locks belonging to open file descriptions.
+        with (
+            NamedTemporaryFile(dir=self.directory) as probe,
+            open(probe.name, "ab") as other,
+        ):
+            fcntl.flock(probe, fcntl.LOCK_EX)
+            if _acquire(other):
+                raise ValueError(
+                    "Set PROVIUM_CLOUD_LOCAL_DIR to a filesystem that supports "
+                    "exclusive flock locks on independently opened files"
+                )
         self.workers = workers
 
     def _path(self, job: str) -> Path:

@@ -301,3 +301,14 @@ def test_worker_preserves_the_local_timeout_reason():
     interrupted.set()
     with pytest.raises(RuntimeError, match="Local job timed out"):
         _wait(Mock(), {}, {}, interrupted, 1, 0, None)
+
+
+def test_local_executor_rejects_job_directory_without_exclusive_locks(
+    tmp_path, monkeypatch
+):
+    from provium_cloud.execution.local import LocalExecutor
+
+    monkeypatch.setattr("fcntl.flock", lambda fd, mode: None)
+    with pytest.raises(ValueError, match="PROVIUM_CLOUD_LOCAL_DIR"):
+        LocalExecutor(tmp_path, workers=1)
+    assert not list(tmp_path.iterdir())
