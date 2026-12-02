@@ -88,3 +88,19 @@ def test_invalidating_non_successful_work_is_a_noop(stores):
     jobs = JobStore(coordinator.backend)
     jobs.invalidate("key", 1, "missing")
     assert coordinator.get("key").generations[0].status == "queued"
+
+
+def test_capacity_deferral_releases_only_its_reservation(stores):
+    runs, coordinator = stores
+    run = create_run(runs)
+    admit(coordinator, run)
+    jobs = JobStore(coordinator.backend)
+    owner = jobs.reserve("key", 1)
+    jobs.defer("key", 1, "other-owner")
+    assert jobs.reserve("key", 1) is None
+    runs.cancel(run.id)
+    coordinator.cancel_orphans("key")
+    jobs.defer("key", 1, owner)
+    jobs.observed("key", 1, {})
+    generation = coordinator.get("key").generations[0]
+    assert generation.status == "canceled" and not generation.cancellation_pending

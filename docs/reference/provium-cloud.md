@@ -101,8 +101,8 @@ For a CLI and Python example, see the [cloud artifact binding guide](../guides/c
 `Controller.tick()` advances runnable DAG nodes, reuses verified outputs, and
 reconciles submissions, leases, and cancellations. `serve(interval=2, stop=None)`
 repeats this work and logs/retries transient exceptions. A positive interval is
-required. The controller uses the injected executor when provided, otherwise an
-AWS adapter for the admitted deployment's region.
+required. The controller selects the executor from the admitted deployment or
+uses the executor passed to its constructor.
 
 The worker receives a computation key, generation number, and attempt token. It
 claims ownership, checks the installed procedure record, materializes inputs,
@@ -112,9 +112,19 @@ execution returns `True`. Exceptions can record a failed generation and propagat
 
 `BatchExecutor` sets Batch retry attempts to one and reconciles ambiguous submissions
 by attempt-derived job name. It accepts injected SDK clients for tests. There is
-currently no provider entry-point registry; pass an `Executor` instance to the
-internal scheduler for custom compute behavior. Deployment validation still
-requires `provider: aws`.
+currently no provider entry-point registry. Inject an `Executor` into `Controller`
+for a custom implementation. The interface covers submission, lookup by attempt,
+job status, cancellation, and paginated logs. Returning `None` from `submit`
+defers work until a later scheduling cycle. A terminal job reports `SUCCEEDED`
+or `FAILED`. The worker commits the authoritative result to durable state.
+
+With `provider: local`, the process executor uses an isolated POSIX process
+group per job. File locks enforce the concurrency limit and identify live jobs
+across controller restarts. A job ID is stable for a given attempt. Local
+deployment settings support `timeout`. AWS additionally requires `region`
+and resolves a Batch queue and job definition for each task. The
+[local deployment guide](../guides/cloud.md#run-locally) includes configuration
+and environment variables.
 
 ::: provium_cloud.execution.controller.Controller
 
@@ -123,6 +133,8 @@ requires `provider: aws`.
 ::: provium_cloud.execution.interface.Executor
 
 ::: provium_cloud.execution.aws.batch.BatchExecutor
+
+::: provium_cloud.execution.local.LocalExecutor
 
 ## State backends
 
@@ -219,7 +231,7 @@ when authentication is configured.
 | `GET /v1/runs/{id}/tasks/{node}/attempts` | Shared computation generations |
 | `GET /v1/computations/{key}/outputs` | Verified output references |
 | `GET /v1/runs/{id}/outputs/{name}` | Verified artifact bytes |
-| `GET /v1/jobs/{job_id}/logs` | Log page with optional `cursor` and `limit` |
+| `GET /v1/jobs/{job_id}/logs` | Provider log page with optional `cursor` and `limit`. Local events contain a `message`, and the next cursor is a byte offset. |
 
 Send a JSON object containing either `graph` or `procedure`. Admission accepts
 `inputs`, `artifact_bindings`, and an optional `request_id` for safe retries.
@@ -262,4 +274,4 @@ The controller and worker accept `--deployment-set` and `--region`. The
 `validate` command only accepts its deployment file. Commands returning results emit
 JSON with exit code 0; the controller logs its activity instead. Run failure through
 `wait` returns 1; handled command errors
-return the CLI's error code. These are cloud run IDs, not AWS job IDs.
+return the CLI's error code. Use cloud run IDs for run management and provider job IDs for logs.

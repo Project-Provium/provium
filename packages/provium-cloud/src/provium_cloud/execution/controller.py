@@ -1,15 +1,15 @@
 """Advance ready DAG nodes and reconcile durable work with compute providers."""
 
 import logging
-from threading import Event
+from threading import Event, Lock
 from typing import Any
 
 from provium.provenance import ProcedureRecord
 from provium.semantic import computation_key, output_key
 
 from provium_cloud.deployment import CloudDeployment
-from provium_cloud.execution.aws.batch import BatchExecutor
 from provium_cloud.execution.interface import Executor
+from provium_cloud.execution.providers import open_executor
 from provium_cloud.runtime import CloudRuntime
 from provium_cloud.state.jobs import JobStore
 from provium_cloud.state.models import Run, Task
@@ -60,14 +60,19 @@ class Controller:
         self.client = client
         self.jobs = JobStore(client.state)
         self.executor = executor or client.executor
-        self._providers: dict[str, Executor] = {}
+        self._provider_lock = Lock()
+        self._providers: dict[tuple[str, str | None], Executor] = {}
 
     def provider(self, deployment: CloudDeployment) -> Executor:
         if self.executor is not None:
             return self.executor
-        if deployment.region not in self._providers:
-            self._providers[deployment.region] = BatchExecutor(deployment.region)
-        return self._providers[deployment.region]
+        key = (deployment.provider, deployment.region)
+        with self._provider_lock:
+            if key not in self._providers:
+                self._providers[key] = open_executor(
+                    deployment, self.client.artifacts.namespace
+                )
+            return self._providers[key]
 
     def tick(self) -> None:
         cursor: str | None = None
@@ -156,9 +161,12 @@ class Controller:
                     )
                     logger.warning("submission pending reconciliation: %s", error)
                 else:
-                    self.jobs.submitted(
-                        computation.key, generation.number, owner, [job]
-                    )
+                    if job is None:
+                        self.jobs.defer(computation.key, generation.number, owner)
+                    else:
+                        self.jobs.submitted(
+                            computation.key, generation.number, owner, [job]
+                        )
 
     def serve(self, *, interval: float = 2, stop: Event | None = None) -> None:
         if interval <= 0:

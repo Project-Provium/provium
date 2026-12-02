@@ -63,7 +63,7 @@ class WorkerCommand(CloudAction):
 
 class LogsCommand(CloudAction):
     name = "logs"
-    help = "Read an AWS Batch job’s CloudWatch log page"
+    help = "Read a page of job logs from the configured executor"
 
     def configure(self, parser: argparse.ArgumentParser) -> None:
         configure_connection(parser)

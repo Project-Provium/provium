@@ -1,4 +1,4 @@
-"""Validate an AWS deployment configuration without contacting its backends."""
+"""Validate a deployment configuration without contacting its backends."""
 
 import argparse
 import json
@@ -9,7 +9,9 @@ from provium.cli.errors import EXPECTED_CLI_ERRORS, print_cli_error
 
 class ValidateCommand(Command):
     name = "validate"
-    help = "Validate deployment configuration locally, without connecting to AWS"
+    help = (
+        "Validate deployment configuration locally, without connecting to its backends"
+    )
 
     def configure(self, parser: argparse.ArgumentParser) -> None:
         parser.add_argument(
@@ -24,6 +26,6 @@ class ValidateCommand(Command):
         try:
             deployment = load_deployment(arguments.deployment)
         except (*EXPECTED_CLI_ERRORS, yaml.YAMLError) as error:
-            return print_cli_error("validating cloud AWS deployment", error)
+            return print_cli_error("validating cloud deployment", error)
         print(json.dumps({"valid": True, "provider": deployment.provider}))
         return 0

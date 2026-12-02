@@ -262,7 +262,7 @@ def test_controller_uses_region_specific_providers_and_stops(cloud, monkeypatch)
         providers.append(region)
         return LocalBatch()
 
-    monkeypatch.setattr("provium_cloud.execution.controller.BatchExecutor", factory)
+    monkeypatch.setattr("provium_cloud.execution.providers.BatchExecutor", factory)
     controller = Controller(client)
     assert controller.provider(client.deployment) is controller.provider(
         client.deployment
