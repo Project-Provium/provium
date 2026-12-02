@@ -90,6 +90,7 @@ def test_ordinary_run_keeps_legacy_record_and_request_identity(tmp_path, documen
                 "SELECT data FROM provium_cloud_state WHERE identity=?", (run.id,)
             ).fetchone()
         assert "artifact_bindings" not in json.loads(raw)
+        assert "submission_digest" not in json.loads(raw)
         assert client.get_run(run.id).artifact_bindings == {}
         legacy_digest = canonical_hash(
             {

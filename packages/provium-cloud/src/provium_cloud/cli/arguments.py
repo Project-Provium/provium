@@ -122,6 +122,7 @@ def invocation(arguments: argparse.Namespace) -> Invocation:
             "force": arguments.force_selector or arguments.force,
             "inputs": assignments(arguments.input),
             "request_id": getattr(arguments, "request_id", None),
+            "run_id": getattr(arguments, "run_id", None),
         }
     )
 

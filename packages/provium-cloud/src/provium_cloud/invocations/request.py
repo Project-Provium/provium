@@ -1,6 +1,7 @@
 """Wire representation of an invocation, planned against the daemon deployment."""
 
 from typing import Any
+from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -25,6 +26,7 @@ class Invocation(BaseModel):
     force: bool | list[str] = False
     inputs: dict[str, Any] = Field(default_factory=dict)
     request_id: str | None = None
+    run_id: UUID | None = None
 
     def plan(self, deployment: CloudDeployment) -> InvocationPlan:
         if (self.graph is None) == (self.procedure is None):

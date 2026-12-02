@@ -44,9 +44,12 @@ class SQLTransaction:
 
     def save_run(self, run: Run) -> None:
         # Older controllers reject unknown run fields. Keep unbound records compatible.
-        data = run.model_dump_json(
-            exclude=None if run.artifact_bindings else {"artifact_bindings"}
-        )
+        excluded: set[str] = set()
+        if not run.artifact_bindings:
+            excluded.add("artifact_bindings")
+        if run.submission_digest is None:
+            excluded.add("submission_digest")
+        data = run.model_dump_json(exclude=excluded)
         self._save("run", run.id, data, run.status, run.input_set_id)
 
     def get_computation(self, key: str) -> Computation | None:

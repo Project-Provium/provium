@@ -30,6 +30,9 @@ class EnqueueCommand(CloudAction):
 
     def configure(self, parser: argparse.ArgumentParser) -> None:
         configure_invocation(parser)
+        parser.add_argument(
+            "--run-id", metavar="UUID", help="Use this UUID as the run ID"
+        )
         parser.add_argument("--request-id", help="Idempotency key for this submission")
 
     def action(self, arguments: argparse.Namespace) -> RunInfo:

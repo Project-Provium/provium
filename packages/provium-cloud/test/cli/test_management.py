@@ -40,11 +40,14 @@ def deployment_file(tmp_path, monkeypatch):
 def test_cli_enqueue_inspect_cancel_retry_and_list(deployment_file, document, capsys):
     capsys.readouterr()
     args = ["cloud"]
+    reserved = "f957a871-cfb1-4a03-a57b-b0e8f2c9eb46"
     assert (
         run(
             [
                 *args,
                 "enqueue",
+                "--run-id",
+                reserved,
                 "--procedure",
                 "provium_text_pipeline_example.TokenizeV1",
                 "--input",
@@ -57,6 +60,7 @@ def test_cli_enqueue_inspect_cancel_retry_and_list(deployment_file, document, ca
     )
     record = json.loads(capsys.readouterr().out)
     identity = record["id"]
+    assert identity == reserved
     assert record["progress"]["total"] == 1
     assert record["tasks"]["procedure"]["plan"]["settings"]["job_queue"] == "urgent"
     for action in ["status", "inspect", "cancel", "retry"]:

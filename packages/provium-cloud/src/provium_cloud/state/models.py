@@ -82,6 +82,7 @@ class RunInfo(BaseModel):
 
 class Run(RunInfo):
     deployment: CloudDeployment
+    submission_digest: str | None = None
 
 
 class RunHistory(BaseModel):

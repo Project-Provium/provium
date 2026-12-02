@@ -4,6 +4,7 @@ import re
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any, Self
+from uuid import UUID
 
 from provium.semantic import output_key
 
@@ -91,6 +92,7 @@ class CloudRuntime:
         inputs: dict[str, Any],
         *,
         request_id: str | None = None,
+        run_id: UUID | str | None = None,
     ) -> Run:
         values = prepare_inputs(plan, inputs, self.artifacts)
         bindings = {
@@ -102,6 +104,7 @@ class CloudRuntime:
             values,
             self.deployment,
             request_id=request_id,
+            run_id=run_id,
             artifact_bindings=bindings,
         )
 
@@ -111,6 +114,7 @@ class CloudRuntime:
         inputs: dict[str, Any],
         *,
         request_id: str | None = None,
+        run_id: UUID | str | None = None,
         targets: Sequence[str] | None = None,
         artifact_bindings: Mapping[str, ArtifactSource] | None = None,
         force: bool | Sequence[str] = False,
@@ -124,7 +128,7 @@ class CloudRuntime:
             overrides=overrides,
             artifact_bindings=artifact_bindings,
         )
-        return self.enqueue(plan, inputs, request_id=request_id)
+        return self.enqueue(plan, inputs, request_id=request_id, run_id=run_id)
 
     def enqueue_procedure(
         self,
@@ -132,6 +136,7 @@ class CloudRuntime:
         inputs: dict[str, Any],
         *,
         request_id: str | None = None,
+        run_id: UUID | str | None = None,
         configuration: Mapping[str, Any] | None = None,
         tags: Sequence[str] = (),
         force: bool = False,
@@ -145,7 +150,7 @@ class CloudRuntime:
             force=force,
             overrides=overrides,
         )
-        return self.enqueue(plan, inputs, request_id=request_id)
+        return self.enqueue(plan, inputs, request_id=request_id, run_id=run_id)
 
     def get_run(self, identity: str) -> Run:
         return self.runs.refresh(identity)
