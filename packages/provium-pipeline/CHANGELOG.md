@@ -1,5 +1,12 @@
 # Changelog
 
+## [2.4.1](https://github.com/Project-Provium/provium/compare/provium-pipeline-v2.4.0...provium-pipeline-v2.4.1) (2026-12-02)
+
+
+### Bug Fixes
+
+* **pipeline:** report missing S3 input artifacts during admission ([5c75178](https://github.com/Project-Provium/provium/commit/5c7517860efb30d8e53f13bf30a034becd4745b5))
+
 ## [2.4.0](https://github.com/Project-Provium/provium/compare/provium-pipeline-v2.3.0...provium-pipeline-v2.4.0) (2026-12-01)
 
 
