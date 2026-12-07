@@ -1,5 +1,18 @@
 # Changelog
 
+## [1.2.0](https://github.com/Project-Provium/provium/compare/provium-cloud-v1.1.0...provium-cloud-v1.2.0) (2026-12-02)
+
+
+### Features
+
+* **cloud:** accept caller-supplied run UUIDs idempotently ([1805beb](https://github.com/Project-Provium/provium/commit/1805beb630e3999ef92d7b753e6202160ec5cc22))
+
+
+### Bug Fixes
+
+* **cloud:** check local job lock support before starting workers ([d9777ce](https://github.com/Project-Provium/provium/commit/d9777ce7c976e0d1e870246241388cabcb9eae8e))
+* **pipeline:** report missing S3 input artifacts during admission ([5c75178](https://github.com/Project-Provium/provium/commit/5c7517860efb30d8e53f13bf30a034becd4745b5))
+
 ## [1.1.0](https://github.com/Project-Provium/provium/compare/provium-cloud-v1.0.0...provium-cloud-v1.1.0) (2026-12-02)
 
 
