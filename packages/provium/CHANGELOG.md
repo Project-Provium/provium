@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.13.1](https://github.com/Project-Provium/provium/compare/provium-v0.13.0...provium-v0.13.1) (2026-12-14)
+
+
+### Bug Fixes
+
+* **core:** expose codec lookup helpers required by released pipeline packages ([5518034](https://github.com/Project-Provium/provium/commit/55180345e12dd8b7b3c1aea08c3357d8f34237a4))
+* **core:** release the codec lookups required by Provium Pipeline ([897576b](https://github.com/Project-Provium/provium/commit/897576b7728990c429efee9d928223fd912f7280))
+
 ## [0.13.0](https://github.com/Project-Provium/provium/compare/provium-v0.12.1...provium-v0.13.0) (2026-11-04)
 
 
