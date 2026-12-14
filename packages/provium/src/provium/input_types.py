@@ -134,4 +134,10 @@ register_input_type(
 )
 register_input_type(FilePath, name="file-path", decode=FilePath, encode=str)
 
-__all__ = ["FilePath", "InputType", "register_input_type"]
+__all__ = [
+    "FilePath",
+    "InputType",
+    "input_type",
+    "named_input_type",
+    "register_input_type",
+]
